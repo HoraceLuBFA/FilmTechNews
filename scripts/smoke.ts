@@ -3,11 +3,12 @@
 //   node scripts/smoke.ts [--base http://localhost:3000]
 import { SITE } from "@aihot/industry/site";
 import { FEATURES } from "@aihot/industry/features";
+import { SOURCE_DIRECTORY } from "@aihot/industry/source-directory";
 
 const at = process.argv.indexOf("--base");
 const base = (at > 0 ? process.argv[at + 1] : process.env.SITE_URL) ?? "http://localhost:3000";
 
-const PAGES = ["/", "/all", "/hot", "/daily", "/daily/archive", "/topics", "/starred", "/agent", "/about", "/changelog", "/feedback", "/terms", "/privacy", "/more", "/admin/login"];
+const PAGES = ["/", "/all", "/hot", "/daily", "/daily/archive", "/topics", "/source-directory", "/starred", "/agent", "/about", "/changelog", "/feedback", "/terms", "/privacy", "/more", "/admin/login"];
 const MACHINE: Array<[path: string, type: RegExp]> = [
   ["/api/health", /json/],
   ["/api/v1/items", /json/],
@@ -35,6 +36,7 @@ async function check(path: string, expect: (res: Response, body: string) => stri
   try {
     const res = await fetch(base + path, { redirect: "manual", signal: AbortSignal.timeout(30_000), ...init });
     const body = res.headers.get("content-type")?.startsWith("image/") ? "" : await res.text();
+    if (res.headers.get("content-type")?.startsWith("image/")) await res.arrayBuffer();
     if (res.status === 503 && LEADERBOARD.includes(path)) {
       console.log(`– ${path}  no leaderboard round published yet`);
       return;
@@ -50,6 +52,8 @@ async function check(path: string, expect: (res: Response, body: string) => stri
 
 for (const path of PAGES) await check(path, (_res, body) => (body.includes(SITE.name) ? null : `the page does not name ${SITE.name}`));
 for (const [path, type] of MACHINE) await check(path, (res) => (type.test(res.headers.get("content-type") ?? "") ? null : `content-type ${res.headers.get("content-type")}`));
+for (const source of SOURCE_DIRECTORY) await check(source.logo, (res) => (/^image\//.test(res.headers.get("content-type") ?? "") ? null : "logo did not return an image"));
+await check("/", (_res, body) => (body.includes(SITE.name) ? null : `the page does not name ${SITE.name}`), undefined, 200, "/ after all source logos");
 // MCP: the handshake answers with the site's server name.
 const mcp = await fetch(`${base}/api/mcp`, {
   method: "POST",

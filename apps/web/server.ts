@@ -3,10 +3,13 @@
 // them to the api directly.
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
+import { once } from "node:events";
 import { createServer, request as httpRequest } from "node:http";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { createRequestListener } from "@react-router/node";
 import { isApiOwned, resolveRedirect } from "@aihot/contracts/http-policy";
+import { CLIENT_DIR, validateStaticAssets } from "./static-assets.ts";
 
 const PORT = Number(process.env.WEB_PORT || process.env.PORT || 3000);
 const HOST = process.env.WEB_HOST || "127.0.0.1";
@@ -17,7 +20,6 @@ const API = new URL(process.env.API_BASE_URL || "http://127.0.0.1:3001");
  * limits (sign-in attempts, feedback).
  */
 const TRUST_PROXY = process.env.TRUST_PROXY === "true";
-const CLIENT_DIR = path.resolve(import.meta.dirname, "build/client");
 /** Browsers keep a page at most this long, so a withdrawal reaches them within minutes. */
 const BROWSER_MAX_SECONDS = 300;
 
@@ -35,6 +37,7 @@ const TYPES: Record<string, string> = {
   ".map": "application/json",
 };
 
+await validateStaticAssets();
 const build = await import(path.resolve(import.meta.dirname, "build/server/index.js"));
 const ssr = createRequestListener({ build, mode: "production" });
 
@@ -63,6 +66,9 @@ async function serveStatic(pathname: string, res: import("node:http").ServerResp
   if (!file.startsWith(CLIENT_DIR)) return false;
   const info = await stat(file).catch(() => null);
   if (!info?.isFile()) return false;
+  const source = createReadStream(file);
+  // Opening can fail even after stat succeeds. Reject before sending 200, then contain read errors.
+  await once(source, "open");
   const immutable = pathname.startsWith("/assets/");
   res.writeHead(200, {
     "Content-Type": TYPES[path.extname(file)] ?? "application/octet-stream",
@@ -70,13 +76,14 @@ async function serveStatic(pathname: string, res: import("node:http").ServerResp
     "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "public, max-age=3600",
     "X-Content-Type-Options": "nosniff",
   });
-  createReadStream(file).pipe(res);
+  await pipeline(source, res);
   return true;
 }
 
 // One bad request must never take the process down: answer it and keep serving.
 const server = createServer((req, res) => {
   handle(req, res).catch((error: unknown) => {
+    if (res.destroyed && (error as NodeJS.ErrnoException)?.code === "ERR_STREAM_PREMATURE_CLOSE") return;
     const bad = error instanceof BadRequest || error instanceof URIError;
     if (!bad) console.error(JSON.stringify({ level: "error", msg: "web request failed", path: (req.url ?? "").split("?")[0]!.slice(0, 200), error: String(error).slice(0, 500) }));
     if (res.headersSent) return res.destroy();

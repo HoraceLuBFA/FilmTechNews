@@ -23,7 +23,11 @@ RUN npm run build -w @aihot/web && npm prune --omit=dev --no-audit --no-fund
 FROM base
 ENV NODE_ENV=production
 COPY --from=build --chown=node:node /app /app
-RUN mkdir -p /data && chown node:node /data
+# Public assets may inherit restrictive source modes; every web runtime user must be able to read them.
+RUN find /app/apps/web/build/client -type d -exec chmod 755 {} + \
+ && find /app/apps/web/build/client -type f -exec chmod 644 {} + \
+ && mkdir -p /data && chown node:node /data
 USER node
+RUN node apps/web/static-assets.ts
 EXPOSE 3000
 CMD ["node", "apps/web/server.ts"]

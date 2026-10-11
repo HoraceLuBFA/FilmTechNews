@@ -428,3 +428,27 @@ API、worker 已更新，主机监工脚本同步更新，web 容器保持原进
 本地实际 loadChangelog 与 siteMeta 读取核对通过，生产镜像构建成功。公网日志 API 与本地 JSON 完全一致，更新日志 HTML 中新增标题和三个正文段落、原有三条标题、日期锚点及站点版本标记均核对通过。新旧 ETag 不同，使用旧 ETag 返回 200 及新内容，使用新 ETag 返回 304；最终公网 33 项 smoke 全部通过。首次烟测首页遇到 fetch failed，其余 32 项通过，保留原日志并在服务稳定后完整复查。服务器 Python 3.6 的默认 ASCII 编码和不支持 capture_output 导致两处发布辅助脚本失败，分别改为显式 UTF-8 和 stdout/stderr 管道；健康探测初次误用不存在的 /healthz，随后按本站 /api/health 核对，返回 ok=true、db=ok。以上辅助失败未作为验收成功记录。
 
 此次仅更新 API，镜像为 ac6708fb46dd；web、worker 和数据库的容器 ID 与镜像均保留原值，没有运行迁移、种子或内容维护任务。运行容器内 industry/changelog.json 的 SHA-256 与本地一致，新镜像没有私有环境文件和 .data。证据与原文件位于本机 .data/verification/changelog-tags-20261007/ 及服务器 .data/changelog-tags-20261007/，后者保存原 JSON、容器基线、构建部署日志及 rollback.compose.yml。回退前核对后续修改，恢复原 JSON 后叠加原两层 Compose 和该 rollback 文件，以 --no-deps --no-build --force-recreate 仅切回 API，不覆盖数据库、环境、worker 或历史记录。文案验收依据实际公网 HTML 与 API，不将其表述为原生视觉验收。
+
+## 2026-10-11 静态来源标识权限与 web 崩溃修复
+
+生产日志确认北京时间 08:59:12、08:59:41、08:59:43、08:59:49 四次进程退出，前三次为 source-logos/mixonline.svg，第四次为 source-logos/animation-magazine.ico，均报 EACCES 和未处理的 ReadStream error 事件。原 web 容器自 10 月 8 日创建以来累计重启 10 次，保留日志中的 10 条错误均涉及这两张图；不是 OOM。运行进程为 node 用户，两张构建产物均为 root:root、0600，静态文件目录扫描仅发现这两张不可读资源。本机原始 public 文件也为 0600，10 月 8 日增量镜像的 COPY 构建产物步骤默认赋予 root 所有权并保留源权限，由此形成 node 用户无法读取的文件。原 server.ts 在 stat 成功后直接 createReadStream(file).pipe(res)，异步流错误没有进入请求 Promise 的 catch，导致进程退出；Node.js 错误事件及 pipeline 行为参见 https://nodejs.org/api/events.html#error-events 和 https://nodejs.org/api/stream.html#streampipelinesource-transforms-destination-callback。
+
+先在现有容器内将 build/client 的目录统一设为 0755、文件设为 0644，两张图片直接请求恢复 200，无需重启。永久修复写入常规 Dockerfile 的最终镜像阶段，将公开静态资源的目录和文件分别规范为 0755、0644；本机和云端原始 public 文件也修正为 0644。server.ts 在发送 200 前等待文件实际打开，打开失败由原有请求边界返回不缓存的 500；后续传输使用 pipeline 接收读取及连接错误，正常客户端取消下载不记为服务故障。没有改动图片字节、页面文案、公开接口或行业配置。
+
+生产在原运行 web 镜像基础上只叠加 server.ts 和静态资源权限处理，最终镜像 filmtechnews-static-permissions-web:20261011，ID dccac105ab0e；运行源码哈希与本机一致。仅通过 --no-deps --no-build --force-recreate 更新 web，API、worker、数据库的容器 ID、镜像及启动时间与操作前完全相同。全部静态资源逐文件内容哈希与原镜像相同，新镜像检查没有 .env、.codex-bridge.env、.preview.htpasswd 或 .data。最终 web 自北京时间 22:11:49 启动，验收期间重启次数为 0，没有新的 EACCES 或未处理 error 事件。
+
+类型检查、web 生产构建、29 项前端测试、222 项新空库后端及桥接测试、本地和公网各 33 项 smoke 均通过。后端测试按既有 .github/workflows/check.yml 的本地 provider stub 方式运行，环境无真实凭据；预览及 smoke 服务保持采集、模型调用、飞书及 IndexNow 关闭。新增三项静态文件回归覆盖 GET/HEAD 内容和缓存、连续四次不可读文件请求后同一进程继续服务，以及下载连接取消；原代码在隔离测试中复现退出，修复后在本机和生产相同的 Node.js 24.21.0 隔离容器中均通过。最终公网检查共 56 项，其中 32 个来源标识内容哈希相等、两张问题图片各 10 次带查询参数重复请求及四个页面/健康请求全部通过。首次检查跨过容器切换记录到一次 502，稳定后两轮检查均通过，未将切换期响应当作最终验收结果。Search 实际打开来源目录并查看 Mix Online 卡片，完成后仅关闭本次创建的验证标签；没有开展新的移动视口或跨浏览器检查。另观察到原 Mix SVG 使用白色填充，在浅色卡片上不明显，这是原有图形对比度问题，本次保留其内容。
+
+本机证据入口 .data/verification/static-permissions-20261011/，服务器为 .data/static-permissions-20261011/，保留崩溃日志、原文件、权限清单、构建与部署日志、Node 24 回归、源码哈希、容器基线及验收结果。生产复用此镜像时，在原 docker-compose.yml、deploy/tencent.compose.yml 和 .data/image-complete-20261008/deploy.compose.yml 后叠加 .data/static-permissions-20261011/deploy.compose.yml，仅启动需要更新的 web；从当前完整源码正常构建则不需增量叠加。回退入口 .data/static-permissions-20261011/rollback.compose.yml 使用 filmtechnews-static-permissions-web-permissions-only:20261011，保留修正后的静态资源权限并恢复原 server.ts，避免直接退回存在已知权限故障的镜像。回退前先核对后续变更，以相同四层 Compose 和 --no-deps --no-build --force-recreate 仅切换 web，不恢复数据库或环境文件。工作区既有其他未提交改动保持原状，本次代码尚未提交或推送 GitHub。
+
+## 2026-10-11 静态资源防复发与发布检查
+
+在上一节权限修正及读取流错误隔离的基础上，新增 apps/web/static-assets.ts：以实际运行用户逐一打开 build/client 内资源，检查目录访问能力，并核对 SOURCE_DIRECTORY 中所有来源标识确实存在且是文件。完整 Dockerfile 在 USER node 后运行检查，web 每次启动也在导入 SSR 和监听端口前运行同一检查。资源不可读或配置的标识缺失时，候选镜像检查失败或候选进程在接收请求前退出；已运行服务仍保留单请求错误隔离。生产增量镜像也在 COPY --chown=node:node 和权限规范后，以 node 用户执行相同检查，部署前再次在无网络隔离容器内检查通过，才替换现有 web。
+
+scripts/smoke.ts 加入来源目录页面、全部 32 个配置中的标识及标识检查后的主页复验，图片响应必须完整读完，不能仅以 200 响应头判定成功。当前行业共 67 项检查。现有 GitHub Check 工作流在前端构建后调用静态检查；Docker 任务拆为构建、以默认运行用户检查候选镜像、再启动服务，检查失败不会继续启动步骤。没有新增外部告警渠道、定时任务或模型请求。
+
+本机类型检查、web 构建、31 项前端测试、222 项新空库后端/桥接测试，以及本地和公网各 67 项 smoke 通过；生产相同 Node.js 24.21.0 的五项静态回归通过。测试为独立复制的静态资源目录，避免故障注入影响其他并行测试；覆盖 GET/HEAD、运行后连续不可读请求、连接取消、启动时不可读资源和启动时缺少配置的标识。生产仅更新 web 为 filmtechnews-static-guard-web:20261011，镜像 ID d6d00b7255ce；资源内容哈希与上一修复镜像相同，运行源码哈希与本机相同，API、worker、数据库的容器、镜像及启动时间未变。验收期间 web 重启次数为 0，新镜像无私有配置或 .data。
+
+本机证据 .data/verification/static-guard-20261011/，服务器证据 .data/static-guard-20261011/。复用当前生产镜像时，在原 docker-compose.yml、deploy/tencent.compose.yml、.data/image-complete-20261008/deploy.compose.yml 后叠加本轮 deploy.compose.yml，仅以 --no-deps --no-build 更新 web。以后任何增量镜像部署前，必须先执行 docker run --rm --network none --entrypoint node <候选镜像> apps/web/static-assets.ts，退出 0 后再切换；完整源码构建已有镜像构建检查。回退使用本轮 rollback.compose.yml，指向保留读取流防护和正确权限的上一镜像 filmtechnews-static-guard-web-rollback:20261011，只切换 web，不恢复数据库。恢复源码前按 baseline.json 核对后续改动，原始文件在 original/，新增 static-assets.ts 在切回旧 server.ts 后可保留，不影响旧服务。
+
+为保留后续重建所需防护，本轮单独同步 Dockerfile、web 服务及静态检查、静态回归测试、smoke 和 CI 工作流，以及这两节故障与防复发记录到项目仓库；既有其他未提交代码和日志改动不纳入该提交。GitHub 工作流的实际远端结果需以本轮提交对应的 Check 运行记录为准，本机通过不代表远端运行已完成。

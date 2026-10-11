@@ -50,6 +50,8 @@ jobs:
         run: npm run typecheck
       - name: Build web
         run: npm run build -w @aihot/web
+      - name: Verify static assets
+        run: node apps/web/static-assets.ts
       - name: Web tests
         run: node --test apps/web/tests/*.test.ts
 
@@ -92,8 +94,12 @@ jobs:
           sed -i 's/^COLLECT_ENABLED=.*/COLLECT_ENABLED=false/; s/^MODEL_CALLS_ENABLED=.*/MODEL_CALLS_ENABLED=false/' .env
           # The smoke check reaches the site by its compose service name.
           echo "MCP_ALLOWED_HOSTS=web" >> .env
-      - name: Build and start with docker compose
-        run: docker compose up -d --build
+      - name: Build Docker image
+        run: docker compose build
+      - name: Verify image assets as the runtime user
+        run: docker compose run --rm --no-deps --entrypoint node web apps/web/static-assets.ts
+      - name: Start services
+        run: docker compose up -d --no-build
       - name: Smoke check
         run: |
           for i in $(seq 1 90); do curl -fsS -o /dev/null http://127.0.0.1:3000/api/health 2>/dev/null && break; sleep 2; done
