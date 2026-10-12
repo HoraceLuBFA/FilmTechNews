@@ -9,7 +9,7 @@ import { markRead, useReadSet } from "../../lib/local-state";
 import { DayHeader, TimelineSlot } from "./Timeline";
 import { FeedItem } from "./FeedItem";
 
-export function DayList({ items, todayCount = null, showTags = true, animate = false }: { items: FeedItemSummary[]; todayCount?: number | null; showTags?: boolean; animate?: boolean }) {
+export function DayList({ items, todayCount = null, showTags = true, animate = false, timeOrdered = true }: { items: FeedItemSummary[]; todayCount?: number | null; showTags?: boolean; animate?: boolean; timeOrdered?: boolean }) {
   const readSet = useReadSet();
   const today = beijingDate(Date.now());
   const days = useMemo(() => {
@@ -25,12 +25,13 @@ export function DayList({ items, todayCount = null, showTags = true, animate = f
   let order = 0;
   return (
     <div>
+      {days.length > 0 && <p className="mb-2 mt-3 text-[12px] leading-5 text-ink-4 lg:mt-0">{timeOrdered ? "按本站收录时间排列，历史补录保留原文日期。" : "时间线标注本站收录日期，历史补录保留原文日期。"}</p>}
       {days.map(({ day, items: list }) => (
         <section key={day} aria-label={day}>
-          <DayHeader day={day} today={today} count={day === today ? todayCount : null} />
+          <DayHeader day={day} today={today} count={day === today ? todayCount : null} timeLabel="收录 / 归档" />
           <ol className="lg:pt-1">
             {list.map((it) => (
-              <TimelineSlot key={it.id} at={it.timelineAt} fresh={animate} delay={animate ? Math.min(order++, 12) * 25 : 0}>
+              <TimelineSlot key={it.id} at={it.timelineAt} fresh={animate} delay={animate ? Math.min(order++, 12) * 25 : 0} timeLabel="收录 / 归档时间">
                 <FeedItem item={it} read={readSet.has(it.id)} onOpen={markRead} showTags={showTags} />
               </TimelineSlot>
             ))}

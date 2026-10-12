@@ -6,6 +6,7 @@ import type { SiteItemDetail } from "@aihot/contracts/site";
 import { loadOr404 } from "../lib/api.server";
 import { breadcrumbLd, pageMeta, siteUrl, titled } from "../lib/seo";
 import { fullDateTime, relativeTime } from "../lib/format";
+import { articleTime } from "../lib/article-time";
 import { markRead } from "../lib/local-state";
 import { summaryParts } from "../lib/summary-links";
 import { SelectedBadge } from "../components/ui/Badge";
@@ -124,7 +125,8 @@ export default function ItemPage() {
   const bodyHtml = lang === "zh" ? (item.body?.zh ?? item.body?.original) : (item.body?.original ?? item.body?.zh);
   const bodyLabel = !item.body ? null : lang === "zh" && item.body.zhKind === "translation" ? "正文 · AI 翻译" : lang === "original" && hasTranslation ? "正文 · 原文" : "正文";
   const isX = item.channel === "x" && !!item.x;
-  const publishedIso = item.publishedAt ?? item.discoveredAt;
+  const time = articleTime(item);
+  const publishedIso = time.at;
   const summaryOnly = item.readingMode === "summary-only";
   const emptyReading = !isX && !item.summary?.trim() && !bodyHtml?.trim();
   const emptyMessage = item.contentState === "not-included"
@@ -205,7 +207,7 @@ export default function ItemPage() {
       <div className="mt-1 text-[12.5px] leading-relaxed text-ink-3">
         {isX ? `@${item.x!.handle} · X` : item.author ?? hostOf(item.links.original)}
       </div>
-      <div className="mt-3 text-[12px] text-ink-4">发布时间</div>
+      <div className="mt-3 text-[12px] text-ink-4">{time.label}</div>
       <time dateTime={publishedIso} className="mono mt-0.5 block text-[12.5px] text-ink-2">
         {fullDateTime(publishedIso)}
       </time>
@@ -295,7 +297,7 @@ export default function ItemPage() {
             {isX && <span>· @{item.x!.handle} · X</span>}
             {item.author && !isX && <span>· {item.author}</span>}
             <span>·</span>
-            <time dateTime={publishedIso} className="mono">{fullDateTime(publishedIso)}</time>
+            <span className="inline-flex flex-wrap items-baseline gap-x-1.5"><span className="text-ink-4">{time.label}</span><time dateTime={publishedIso} className="mono whitespace-nowrap">{fullDateTime(publishedIso)}</time></span>
             <span suppressHydrationWarning>· {relativeTime(publishedIso)}</span>
             {item.selected && (
               <span className="ml-1 lg:hidden">

@@ -10,6 +10,8 @@ import { ScoreLabel } from "../../components/ui/Score";
 import { MediaThumbs, SourceLine, StarButton } from "./parts";
 import { GroupDevelopments, GroupSources, LatestDevelopment } from "./ReadingGroup";
 import { QuotedLine } from "../item/QuotedPost";
+import { articleTime } from "../../lib/article-time";
+import { fullDateTime } from "../../lib/format";
 
 export interface FeedItemProps {
   item: FeedItemSummary;
@@ -27,6 +29,7 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
   const showSources = !!group && (group.additionalSourceCount > 0 || (group.developmentCount <= 1 && group.reportCount > 1));
   const showDevelopments = !!group?.story && group.developmentCount > 1;
   const tags = showTags ? item.tags.slice(0, 3) : [];
+  const time = articleTime(item);
 
   return (
     <article className="relative min-w-0 lg:card lg:card-hover lg:px-[18px] lg:pb-[14px] lg:pt-[15px]" data-item-id={item.id}>
@@ -49,6 +52,11 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
           </span>
         </span>
       </header>
+
+      <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[11.5px] leading-5 text-ink-4 lg:text-[12px]" data-article-time>
+        <span>{time.label}</span>
+        <time dateTime={time.at} className="mono whitespace-nowrap">{fullDateTime(time.at)}</time>
+      </div>
 
       {isX ? (
         <p className={`mt-2 whitespace-pre-line text-[15px] leading-[1.75] line-clamp-5 lg:line-clamp-4 ${read ? "text-ink-4" : "text-ink"}`}>

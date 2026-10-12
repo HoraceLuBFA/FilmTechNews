@@ -28,6 +28,8 @@ FilmTechNews 汇集影视制作、影像技术及媒体工程领域的公开资�
 
 内容持续更新，新稿数量随信源供稿和筛选结果变化。历史补录保留原始日期，避免将旧内容误作当日新进展。
 
+列表中的文章信息显示“原文发布”时间，与详情页一致；来源没有提供发布时间时，明确标注“本站收录”。精选时间线按归并后的事件时间排列，全部动态按本站收录时间排列，历史补录保留原文日期。时间线的位置与代表文章的发布时间可能不同，页面均按北京时间显示。
+
 ## 订阅与接入
 
 除网页阅读外，也可通过 [精选 RSS](https://filmtech.lumenghe.com/feed.xml) 与 [全部动态 RSS](https://filmtech.lumenghe.com/feed/all.xml) 订阅内容。项目提供公开 API 与 MCP 接口，相关说明见 [API 文档](https://filmtech.lumenghe.com/openapi-v1.json)和[智能体接入页面](https://filmtech.lumenghe.com/agent)。
