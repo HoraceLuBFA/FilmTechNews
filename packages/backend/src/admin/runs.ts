@@ -4,6 +4,7 @@ import { sql } from "../db.ts";
 import { audit } from "./auth.ts";
 import { Conflict } from "./sources.ts";
 import { failureGroupSql, queueProcessing, requeueFailed } from "../jobs/content.ts";
+import { imageHealthOverview } from "../media/health.ts";
 
 const STALE_HEARTBEAT_MS = 3 * 60_000;
 
@@ -72,6 +73,7 @@ export async function runsOverview() {
     errors,
     retrying: { count: retrying?.n ?? 0, next: retrying?.next ?? null },
     ingest,
+    images: await imageHealthOverview(),
     leaderboard: leaderboard[0]
       ? { at: leaderboard[0].value.at, sources: Object.entries(leaderboard[0].value.sources).map(([key, v]) => ({ key, ...v })).sort((a, b) => Number(a.ok) - Number(b.ok) || a.key.localeCompare(b.key)) }
       : null,

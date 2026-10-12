@@ -15,18 +15,24 @@ import { closeDb, sql } from "@aihot/backend/db";
 import { setVisibility } from "@aihot/backend/admin/content";
 import { updateSource } from "@aihot/backend/admin/sources";
 import { upsertMaterial } from "@aihot/backend/content/materials";
-import { stopBoss } from "@aihot/backend/jobs/queue";
+import { stopBoss, QUEUES } from "@aihot/backend/jobs/queue";
 import { publishArticle, republishSource } from "@aihot/backend/publication/publish";
 import { computeHotRanking } from "@aihot/backend/events/hot";
 import { latestHotRanking } from "@aihot/backend/events/hot-read";
 import { effectiveWatermark } from "@aihot/backend/publication/v1";
 import { buildApp } from "../apps/api/src/app.ts";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile, rm } from "node:fs/promises";
+import path from "node:path";
+import sharp from "sharp";
+import { prepareArticleMedia } from "@aihot/backend/media/prepare";
 
 const T = tag();
 const SOURCE = `test-publication-${T}`;
 const BODY = `FULLTEXT-${T} `.repeat(40);
 const REPORT_KEY = `2099-12-${String(10 + Math.floor(Math.random() * 19))}`;
 const app = await buildApp();
+const imageFiles: string[] = [];
 
 before(async () => {
   // An interrupted earlier run may have left entries behind the release gate, holding the watermark.
@@ -35,6 +41,7 @@ before(async () => {
             VALUES (${SOURCE}, 'Test publication', 'rss', 'T1', 'editorial', true, true, '2100-01-01')`;
 });
 after(async () => {
+  for (const file of imageFiles) await rm(file, { force: true });
   await sql`DELETE FROM reports WHERE kind = 'daily' AND key = ${REPORT_KEY}`;
   await app.close();
   await stopBoss();
@@ -52,6 +59,25 @@ async function article(): Promise<string> {
             VALUES (${articleId}, 1, 'rule', 'pass', 'ai-film', ${`标题${n}-${T}`}, ${`SUMMARY-${n}-${T}`}, '理由', 90, true)`;
   return articleId;
 }
+
+test("ordinary summaries and historical imports prewarm images once, while withdrawn content does not", async () => {
+  for (const historical of [false, true]) {
+    const id = await article();
+    await sql`UPDATE analyses SET selected = false, score = 15 WHERE article_id = ${id}`;
+    if (historical) await sql`UPDATE articles SET backfill = true WHERE id = ${id}`;
+    const options = historical ? { releasedAt: new Date() } : {};
+    await publishArticle(id, options);
+    await publishArticle(id, options);
+    const [row] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pgboss.job WHERE name = ${QUEUES.prepareMedia} AND data->>'articleId' = ${id}`;
+    assert.equal(row!.n, 1);
+    const [push] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pgboss.job WHERE name = ${QUEUES.notifySelected} AND data->>'articleId' = ${id}`;
+    assert.equal(push!.n, 0);
+  }
+  const hidden = await article();
+  await setVisibility(hidden, { visibility: "withdrawn", reason: "test", version: 0 }, "test");
+  const [row] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pgboss.job WHERE name = ${QUEUES.prepareMedia} AND data->>'articleId' = ${hidden}`;
+  assert.equal(row!.n, 0);
+});
 
 async function storyFor(id: string, role: "report" | "mention" = "report"): Promise<string> {
   const publicId = randomUUID();
@@ -93,9 +119,20 @@ test("site reading sends one language while exports retain both, including after
 
 test("summary illustrations use signed source pictures without revealing full text or excluded material", async () => {
   const id = await article();
+  const imageUrl = `https://example.org/workflow-${T}.jpg`;
+  for (const [mode, width] of [["image-720", 720], ["image-1200", 1200], ["image-1600", 1200], ["full", 1200]] as const) {
+    const digest = createHash("sha256").update(`${mode}|${imageUrl}`).digest("hex");
+    const file = path.join(config.dataDir, "imgcache", digest.slice(0, 2), digest);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, await sharp({ create: { width, height: width * 2 / 3, channels: 3, background: "#176b75" } }).jpeg().toBuffer());
+    await writeFile(`${file}.type`, "image/jpeg");
+    imageFiles.push(file, `${file}.type`);
+  }
   await sql`UPDATE sources SET site_fulltext=false, syndicate_fulltext=false WHERE id=${SOURCE}`;
-  await sql`UPDATE articles SET body_html='<p>PRIVATE BODY</p><img src="https://example.org/diagram.jpg" width="1200" height="800" alt="Workflow diagram">' WHERE id=${id}`;
+  await sql`UPDATE articles SET body_html=${`<p>PRIVATE BODY</p><img src="${imageUrl}" width="1200" height="800" alt="Workflow diagram">`} WHERE id=${id}`;
   await publishArticle(id, released());
+  assert.equal(JSON.parse((await get(`/api/site/items/${id}`)).body).leadImage, null);
+  await prepareArticleMedia(id);
   const detail = JSON.parse((await get(`/api/site/items/${id}`)).body);
   assert.equal(detail.body, null);
   assert.equal(detail.leadImage.alt, 'Workflow diagram');

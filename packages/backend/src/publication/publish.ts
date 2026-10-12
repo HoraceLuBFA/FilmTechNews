@@ -297,7 +297,9 @@ export async function publishArticleTx(tx: Tx, articleId: string, options: Publi
   if (selected && !previous?.selected_ready_at && !options.releasedAt && !article.backfill && visibility === "public") {
     const at = visibleAfter && visibleAfter > now ? visibleAfter : now;
     await enqueue(QUEUES.notifySelected, { articleId }, { singletonKey: `selected:${articleId}`, startAfter: new Date(at.getTime() + 5_000) }, tx);
-    // Its images are fetched and resized now, before the release gate lets readers in.
+  }
+  // Ordinary summaries and historical imports need the same source-image cache as selected items.
+  if (eligible && visibility === "public" && changed) {
     await enqueue(QUEUES.prepareMedia, { articleId }, { singletonKey: `media:${articleId}` }, tx);
   }
 

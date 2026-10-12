@@ -6,14 +6,18 @@ import { Lightbox } from "../../components/ui/Lightbox";
 export function LeadImage({ image, sourceName, originalUrl }: { image: MediaView; sourceName: string; originalUrl: string }) {
   const [open, setOpen] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
     // A fast failure can precede hydration, before React attaches the error handler.
-    if (picture.current?.complete && picture.current.naturalWidth === 0) setFailedUrl(image.url);
+    if (picture.current?.complete) {
+      if (picture.current.naturalWidth === 0) setFailedUrl(image.url);
+      else setLoadedUrl(image.url);
+    }
   }, [image.url]);
   if (failedUrl === image.url) return null;
   return (
-    <figure className="mb-5">
+    <figure hidden={loadedUrl !== image.url} className="mb-5">
       <button type="button" onClick={() => setOpen(true)} aria-label="查看原文配图大图" className="block w-full cursor-zoom-in overflow-hidden rounded-tile border border-line-soft bg-bg-sunk focus-visible:outline-2 focus-visible:outline-accent">
         <img
           ref={picture}
@@ -24,6 +28,7 @@ export function LeadImage({ image, sourceName, originalUrl }: { image: MediaView
           height={image.height ?? undefined}
           alt={image.alt ?? "原文配图"}
           decoding="async"
+          onLoad={() => setLoadedUrl(image.url)}
           onError={() => { setFailedUrl(image.url); setOpen(false); }}
           className="block h-auto max-h-[420px] w-full object-contain sm:max-h-[520px]"
         />

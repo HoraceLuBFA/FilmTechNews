@@ -6,6 +6,8 @@ services:
       - "127.0.0.1:55441:5432"
   api:
     environment:
+      # Cold images are fetched by the worker through its existing loopback egress proxy.
+      IMG_PROXY_WORKER_FETCH: "true"
       LLM_BASE_URL: http://172.17.0.1:3320/v1
       LLM_HOURLY_CALL_LIMIT: "40"
       LLM_REPORT_HOURLY_RESERVE: "2"

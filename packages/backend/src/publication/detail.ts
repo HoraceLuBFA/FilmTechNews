@@ -3,7 +3,9 @@ import type { ItemDetail, SiteItemDetail, OutlineEntry, StoryRef } from "@aihot/
 import TurndownService from "turndown";
 import { sql } from "../db.ts";
 import { proxyBodyImages, proxiedImage, proxiedImageSet } from "../media/imgproxy.ts";
-import { selectLeadImage } from "../content/images.ts";
+import { leadImageCandidates } from "../content/images.ts";
+import { imageHash, verifiedLeadImage } from "../media/health.ts";
+import { enqueue, QUEUES } from "../jobs/queue.ts";
 import { textToHtml } from "../content/sanitize.ts";
 import { ITEM_COLUMNS, ITEM_FROM, selectedCondition, toItemSummary, xView, type ItemRow } from "./items.ts";
 import { itemUrl } from "./links.ts";
@@ -57,7 +59,7 @@ function contentState(row: DetailRow, body: ItemDetail["body"]): NonNullable<Ite
  * Public detail (rules.hasItemPage): items the lists leave out (low relevance, merged duplicates, no
  * Chinese summary yet) keep a noindex page; withdrawn and hot_signal items are a 404.
  */
-export async function loadItemDetail(id: string, now = new Date()): Promise<DetailResult> {
+export async function loadItemDetail(id: string, now = new Date(), repairImages = true): Promise<DetailResult> {
   const row = await loadRow(id);
   if (!row || !hasItemPage({ visibility: row.visibility, sourceMode: row.source_mode })) return { kind: "not_found" };
 
@@ -137,7 +139,13 @@ export async function loadItemDetail(id: string, now = new Date()): Promise<Deta
     }
   }
 
-  const lead = row.channel === "news" && row.eligible ? selectLeadImage(row.body_html, row.media, row.url) : null;
+  const candidates = row.channel === "news" && row.eligible ? leadImageCandidates(row.body_html, row.media, row.url) : [];
+  const validated = await verifiedLeadImage(candidates);
+  if (repairImages && row.visibility === "public" && validated.needsPrepare) {
+    const fingerprint = imageHash(candidates.map((c) => c.url).join("\n"));
+    await enqueue(QUEUES.prepareMedia, { articleId: id }, { singletonKey: `repair:${id}:${fingerprint}`, singletonSeconds: 600 });
+  }
+  const lead = validated.image;
   const detail: ItemDetail = {
     ...summary,
     contentState: contentState(row, body),

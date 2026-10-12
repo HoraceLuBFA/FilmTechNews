@@ -1,6 +1,8 @@
 // Signed image proxy. Unsigned, badly signed or expired requests are 403 without any upstream fetch.
 import type { FastifyInstance } from "fastify";
 import { produceImage } from "@aihot/backend/media/images";
+import { workerImage } from "@aihot/backend/media/worker-images";
+import { config } from "@aihot/backend/config";
 import { verifyProxyRequest } from "@aihot/backend/media/imgproxy";
 import { looseQuery } from "../http/respond.ts";
 
@@ -23,7 +25,7 @@ export function registerMedia(app: FastifyInstance) {
       return reply.code(403).header("Cache-Control", "no-store").type("text/plain; charset=utf-8").send("Forbidden");
     }
     try {
-      const { body, type } = await produceImage(verdict.url, verdict.mode);
+      const { body, type } = await (config.imgProxyWorkerFetch ? workerImage : produceImage)(verdict.url, verdict.mode);
       const maxAge = Math.max(60, Math.min(7 * 86400, Number(q.exp) - Math.floor(Date.now() / 1000)));
       return reply
         .header("Content-Type", type)

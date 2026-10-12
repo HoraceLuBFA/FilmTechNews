@@ -5,6 +5,8 @@
 import { convertAnimated, produceImage } from "./images.ts";
 import { loadItemDetail, siteItemDetail } from "../publication/detail.ts";
 import { toFeedItemSummary } from "../publication/items.ts";
+import { excludedLeadImageUrls, leadImageCandidates } from "../content/images.ts";
+import { rejectPageImage, validateLeadImage } from "./health.ts";
 
 /** The (source, mode) pairs the proxy URLs in these public answers point at. */
 export function proxiedRenditions(answers: unknown[]): Array<{ url: string; mode: string }> {
@@ -18,10 +20,22 @@ export function proxiedRenditions(answers: unknown[]): Array<{ url: string; mode
 }
 
 export async function prepareArticleMedia(articleId: string): Promise<{ renditions: number; failed: number; animatedSaved: number }> {
-  const found = await loadItemDetail(articleId);
+  let found = await loadItemDetail(articleId, new Date(), false);
   if (found.kind !== "found") return { renditions: 0, failed: 0, animatedSaved: 0 };
   let failed = 0;
   let animatedSaved = 0;
+  if (found.row.channel === "news" && found.row.eligible && found.row.visibility === "public") {
+    for (const url of excludedLeadImageUrls(found.row.body_html, found.row.media, found.row.url)) {
+      await rejectPageImage(url, found.row.source_id);
+    }
+    for (const candidate of leadImageCandidates(found.row.body_html, found.row.media, found.row.url)) {
+      const health = await validateLeadImage(candidate.url, found.row.source_id);
+      if (health?.state === "ready") break;
+      if (health?.state === "unavailable") failed++;
+    }
+    found = await loadItemDetail(articleId, new Date(), false);
+    if (found.kind !== "found") return { renditions: 0, failed, animatedSaved };
+  }
   const renditions = proxiedRenditions([toFeedItemSummary(found.row), siteItemDetail(found.detail), siteItemDetail(found.detail, true)]);
   for (const { url, mode } of renditions) {
     try {

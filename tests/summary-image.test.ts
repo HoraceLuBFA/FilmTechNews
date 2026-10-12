@@ -1,7 +1,7 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { selectLeadImage } from "@aihot/backend/content/images";
+import { excludedLeadImageUrls, leadImageCandidates, selectLeadImage } from "@aihot/backend/content/images";
 
 test("summary illustration prefers a body photograph over a small feed thumbnail", () => {
   const image = selectLeadImage('<p><img src="/body.jpg?a=1&amp;b=2" width="1280" height="720" alt="Camera &amp; workflow"></p>',
@@ -29,4 +29,15 @@ test("unknown dimensions remain usable, media fallback decodes feed entities and
   assert.deepEqual([image?.width, image?.height], [null, null]);
   const body = '<img src="https://old.example/api/img-proxy?u=https%3A%2F%2Fexample.org%2Fphoto.jpg&amp;mode=full&amp;sig=old">';
   assert.equal(selectLeadImage(body, null, "https://example.org/article")?.url, "https://example.org/photo.jpg");
+});
+
+test("affiliate adverts, emoji and social buttons are excluded before downloading; later candidates remain ordered", () => {
+  const html = '<img src="https://www.bhphotovideo.com/images/affiliateimages/bh_video-specials-728x90.jpg"><img src="https://s.w.org/images/core/emoji/17.0.2/72x72/1f4e6.png"><img src="/badges/flipboard.png"><img src="/share_icons/Twitter_Follow/en_US_Follow.svg"><img src="/first.jpg"><img src="/second.jpg">';
+  assert.deepEqual(leadImageCandidates(html, [{ url: "https://example.org/first.jpg" }, { url: "https://example.org/feed.jpg" }], "https://example.org/article").map((i) => i.url),
+    ["https://example.org/first.jpg", "https://example.org/second.jpg", "https://example.org/feed.jpg"]);
+});
+
+test("page-image exclusions can be recorded without retaining credentials or accepting malformed escapes", () => {
+  assert.deepEqual(excludedLeadImageUrls('<img src="/emoji/face.png"><img src="https://user:secret@example.org/avatar.png"><img src="/broken-%ZZ.png">', [], "https://example.org/article"),
+    ["https://example.org/emoji/face.png"]);
 });

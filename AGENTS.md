@@ -23,6 +23,16 @@
   ```
 - `tests/` 里部分测试用的是示例行业的分类、标签和公司，改了 `industry/taxonomy.ts` 后把这些例子换成新行业的对应项。
 
+## 浏览器验收
+
+本机日常页面预览、导航、搜索和视觉检查优先使用 `/Applications/Search.app`，通过当前可用的原生 Computer Use 接口控制；中文输入优先使用粘贴并核对实际输入值。Search 使用 WebKit。需要 Chromium 兼容性、DOM 自动化、控制台或网络调试、精确移动视口时，使用 Chrome 扩展或内置浏览器提供的相应能力，按实际工具文档操作。浏览器选择不替代上述代码与 HTTP 检查。
+
+遇到原生控制超时，先区分桌面控制辅助服务与浏览器扩展故障；不要在 Chrome 和 Search 的同一失败接口之间反复切换。恢复步骤和已验收范围见 `docs/filmtech-local.md` 的浏览器章节。多个 Chrome 连接同时存在时按当前清单明确选择连接并复用，不把历史 browser/tab ID 写死；页面导航后核对目标 URL、标题或可见状态再继续。
+
+原生状态提示用户已改变页面时重新读取状态；ScreenCaptureKit `-3801` 属于捕捉授权拒绝，按系统权限恢复流程处理。这两类错误不得触发辅助服务重启。确有当前进程的 `Sky Computer Use request timed out` 时，可用 `scripts/computer-use-recover.py` 取证并恢复；脚本须使用真实工具回执及当前 PID，恢复后重建控制会话并验收，不能把进程存在或脚本结束称为页面验收通过。
+
+用户已授权安装 `com.lumenghe.computer-use-recovery` LaunchAgent，每分钟增量检查本机 Codex 原生超时回执。先用 `python3 scripts/computer-use-recover.py status-agent` 查看定时恢复状态，避免与后台恢复并发操作。服务只处理启用后的新故障，并检查当前进程生命周期、可见 Computer Use 调用活动、后续成功记录、冷却期与每日上限；多辅助进程及权限错误保持人工处理。后台正常终止辅助进程后，仍须重建控制会话并做实际页面验收。安装副本独立于项目目录，脚本变更后按文档更新副本。
+
 ## 要守住的规则
 
 - 前端（`apps/web`）只通过 HTTP 读 `apps/api`，数据库、模型调用和密钥只在后端。

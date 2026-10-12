@@ -22,6 +22,7 @@ interface Runs {
   errors: Row[];
   retrying: { count: number; next: string | null };
   ingest: Row[];
+  images?: { counts: Record<string, number>; sources: Row[] };
   leaderboard: { at: string; sources: Array<{ key: string; ok: boolean; at: string; lastOkAt: string | null; changed?: boolean; rows?: number; error?: string }> } | null;
 }
 
@@ -70,6 +71,17 @@ export default function RunsAdmin({ loaderData }: Route.ComponentProps) {
         <Stat label="回执结果未知" value={num(r.receipts.issues.filter((x) => x.status === "unknown").length)} tone={r.receipts.issues.some((x) => x.status === "unknown") ? "bad" : "ok"} hint={`7 天 ${num(Object.values(r.receipts.counts).reduce((a, b) => a + b, 0))} 次付费请求`} />
         <Stat label="投递待核实" value={num(r.deliveries.filter((d) => d.status === "unknown").length)} tone={r.deliveries.some((d) => d.status === "unknown") ? "bad" : "ok"} />
       </div>
+
+      {r.images && <Card title="摘要配图" className="mb-5">
+        <p className="mb-3 text-sm text-ink-3">已验证 {num(r.images.counts.ready ?? 0)} 个图片地址，待验证 {num(r.images.counts.pending ?? 0)} 个，不可访问 {num(r.images.counts.unavailable ?? 0)} 个，不合适 {num(r.images.counts.rejected ?? 0)} 个。网络故障最多尝试三次；访问拒绝和不合适图片直接省略。</p>
+        <DataTable rows={r.images.sources} rowKey={(row) => `${row.source}:${row.state}:${row.error_code}`} columns={[
+          { key: "source", label: "来源", render: (row) => row.source },
+          { key: "error", label: "原因", render: (row) => row.error_code ?? "正在验证" },
+          { key: "n", label: "图片地址", render: (row) => num(row.n) },
+          { key: "checked", label: "最近检查", render: (row) => <Time at={row.checked_at} /> },
+          { key: "retry", label: "下次重试", render: (row) => row.next_retry_at ? <Time at={row.next_retry_at} /> : "已停止自动重试" },
+        ]} empty="当前没有待处理的图片异常" />
+      </Card>}
 
       <div className="grid gap-5 xl:grid-cols-2">
         <Card title="队列" pad={false}>

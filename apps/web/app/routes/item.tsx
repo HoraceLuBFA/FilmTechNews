@@ -7,6 +7,7 @@ import { loadOr404 } from "../lib/api.server";
 import { breadcrumbLd, pageMeta, siteUrl, titled } from "../lib/seo";
 import { fullDateTime, relativeTime } from "../lib/format";
 import { markRead } from "../lib/local-state";
+import { summaryParts } from "../lib/summary-links";
 import { SelectedBadge } from "../components/ui/Badge";
 import { ScoreLabel } from "../components/ui/Score";
 import { PillTabs } from "../components/ui/Tabs";
@@ -328,7 +329,11 @@ export default function ItemPage() {
               <div className="mb-2 text-[12px] font-semibold text-accent">{isX ? "摘要" : "中文摘要"}</div>
               {!isX && item.leadImage && <LeadImage image={item.leadImage} sourceName={item.source.name} originalUrl={item.links.original} />}
               <div className="space-y-5 text-[18px] leading-[1.8] text-ink xl:text-[20px]">
-                {item.summary.split(/\n\s*\n/).filter(Boolean).map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+                {item.summary.split(/\n\s*\n/).filter(Boolean).map((paragraph, index) => (
+                  <p key={index}>{summaryParts(paragraph).map((part, i) => part.href
+                    ? <a key={i} href={part.href} target="_blank" rel="noopener noreferrer" className="break-words text-accent underline underline-offset-4 hover:text-accent-ink">{part.text}</a>
+                    : part.text)}</p>
+                ))}
               </div>
             </section>
           )}

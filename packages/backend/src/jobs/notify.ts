@@ -2,6 +2,8 @@
 import type { PgBoss } from "pg-boss";
 import { pushSelected } from "../notify/selected.ts";
 import { prepareArticleMedia, warmShareImage } from "../media/prepare.ts";
+import { produceImage } from "../media/images.ts";
+import { validateLeadImage } from "../media/health.ts";
 import { enqueue, ensureQueue, QUEUES } from "./queue.ts";
 
 const MAX_RETRIES = 6;
@@ -24,5 +26,17 @@ export async function registerNotifyJobs(boss: PgBoss) {
   await boss.work<{ articleId: string }>(QUEUES.prepareMedia, { localConcurrency: 1, pollingIntervalSeconds: 5 }, async ([job]) => {
     if (!job) return;
     return prepareArticleMedia(job.data.articleId);
+  });
+
+  // Reader requests must not wait behind a backlog of article prewarming jobs.
+  await ensureQueue(QUEUES.fetchImage);
+  await boss.work<{ url: string; mode: string; validateLead?: boolean; sourceId?: string | null }>(QUEUES.fetchImage, { localConcurrency: 2, pollingIntervalSeconds: 1 }, async ([job]) => {
+    if (!job) return;
+    if (job.data.validateLead) {
+      const health = await validateLeadImage(job.data.url, job.data.sourceId ?? null);
+      return { state: health?.state, error: health?.error_code, retryAt: health?.next_retry_at };
+    }
+    const image = await produceImage(job.data.url, job.data.mode);
+    return { bytes: image.body.length, type: image.type };
   });
 }

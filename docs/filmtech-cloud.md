@@ -429,6 +429,101 @@ API、worker 已更新，主机监工脚本同步更新，web 容器保持原进
 
 此次仅更新 API，镜像为 ac6708fb46dd；web、worker 和数据库的容器 ID 与镜像均保留原值，没有运行迁移、种子或内容维护任务。运行容器内 industry/changelog.json 的 SHA-256 与本地一致，新镜像没有私有环境文件和 .data。证据与原文件位于本机 .data/verification/changelog-tags-20261007/ 及服务器 .data/changelog-tags-20261007/，后者保存原 JSON、容器基线、构建部署日志及 rollback.compose.yml。回退前核对后续修改，恢复原 JSON 后叠加原两层 Compose 和该 rollback 文件，以 --no-deps --no-build --force-recreate 仅切回 API，不覆盖数据库、环境、worker 或历史记录。文案验收依据实际公网 HTML 与 API，不将其表述为原生视觉验收。
 
+
+## 2026-10-07 VFX Voice 摘要增加博客全文翻译入口
+
+按用户要求，在文章 t5c0uazgw0wtysrrktuhxcw65（原文 https://vfxvoice.com/the-tools-shaping-the-future-of-vfx/）的摘要第一段新增“全文翻译：[塑造视效未来的工具](https://blog.lumenghe.com/2026/10/07/the-tools-shaping-the-future-of-vfx/)”。通过既有 overrideFields 人工覆盖机制写入，版本由 0 变为 1，actor 为 codex:user-request:translation-link，审计保留前后内容。原六段摘要逐字保留，标题、标签、评分、精选状态、分类、可见性、原文地址和发布时间均与操作前一致。原模型结果保留，后续重新发布继续服从人工覆盖。
+
+摘要详情原来按纯文本渲染，本次仅为其中显式 HTTP/HTTPS Markdown 链接增加 React 锚点，链接为强调色加下划线，新标签打开并设置 noopener noreferrer。HTML、脚本协议、数据协议、无效地址和包含凭据的地址保留纯文本，不复用仅供受信任站点文案的 HTML 渲染器。类型检查、生产构建、26 项前端测试、207 项新空库后端及桥接测试、本地与公网各 33 项 smoke 通过。第一次后端检查因命令显式关闭 MODEL_CALLS_ENABLED 而阻断测试桩，保留失败日志，按项目 tests/setup.ts 的本地桩配置在另一新空库复测通过；未加载真实凭据或访问真实模型。公网 API 与 SSR 核对了入口位置、唯一锚点和完整原摘要，博客目标 HTTP 访问成功。Search 原生截图显示新增链接，点击后加载地址正确；后续观察因窗口状态变化及工具 js 执行超时未稳定取得博客正文，不称完整落地页原生验收通过。
+
+仅重新构建和替换 web，运行镜像 0f5a676949d9，两个运行源码 SHA-256 与本地一致，私有环境与数据路径未进入镜像。API、worker、数据库容器 ID 未变，没有迁移或重新分析文章；既有人工修正机制会排入关联事件摘要刷新任务。Compose 输出中的 API Image 显示由标签变为哈希，容器 ID 和实际运行镜像仍为原值，不能按显示字符串误判被更新。
+
+本机证据位于 .data/verification/translation-link-20261007/；服务器 .data/translation-link-20261007/ 保存原 item.tsx、容器基线、源码与构建部署记录，内容覆盖前后完整记录在共享数据卷 /data/translation-link-20261007/content-before.json、content-after.json。回退内容时先核对当前 override 版本，再通过 overrideFields 的 clear:['summary'] 清除此项覆盖并写明原因；不要恢复整库。网页回退使用 filmtechnews-translation-link-web-rollback:20261007 镜像，仅更新 web，先核对后续变更，不覆盖 API、worker、数据库或其他会话的成果。
+
+
+## 2026-10-08 摘要配图加载失败修复
+
+文章 llvx49phydrskeguh789zd1l9 的三个响应式图片请求曾全部返回 502。服务器 API 的 guardedFetch 直连 TheWrap 时取得 HTTP 200、text/html 的 Client Challenge 页面，无法作为图片处理；同一原图通过 worker 的既有出站代理取得 200、image/jpeg、81,274 字节。既有图片预热只随新入选精选的推送分支触发，普通摘要与历史补录未覆盖。本次先通过既有 prepareArticleMedia 恢复该文七个图片版本，failed=0，三种详情图片尺寸恢复 200。
+
+普通公开且合格的文章在发布投影实际变化时也进入 media.prepare，不再依赖精选、推送或历史导入条件；未变更重复发布、撤回及不合格内容不新增预热任务。腾讯 API 配置 IMG_PROXY_WORKER_FETCH=true，已有缓存直接返回；缓存缺失时，签名验证通过后经新的 media.fetch-image 队列交给 worker 获取，API 最多等待 25 秒读取共享缓存。按 URL 与尺寸合并同进程请求，队列每分钟按同一键去重；独立于文章预热队列，并发上限二、一次失败不自动重试。worker 保持既有 guardedFetch 出站路由、20 秒源请求上限、15 MiB 限制及 SSRF 检查，不放宽 HTML/图片类型判断，不改变网络拓扑、主机代理配置或开放新监听。签名无效时不下载。读者请求仅触发媒体获取，不调用模型。
+
+210 项新空库后端及桥接测试、26 项前端测试、类型检查、生产构建、本地及公网各 33 项 smoke 全部通过。新增回归验证普通摘要与历史补录预热、重复发布与撤回边界，以及实际 PostgreSQL 队列、API 等待、并发读者合并和缓存复用；测试仅访问本地桩。公网冷缓存实测在原图地址增加独立核验参数，事前 cached=false，实际经新队列在 4.49 秒返回 200、image/jpeg、38,368 字节，任务 completed；未删除真实图片缓存。Search 原生实际看到问题文章配图、来源标注及完整大图，并验证关闭；只关闭本次创建的标签，未做移动视口或跨浏览器验收。首轮新增测试误用 setVisibility 参数，已改按原接口并完整复测；首次叠加镜像构建将 SHA-256 当作 FROM 镜像名失败，改用已固定的本地回退标签构建，失败日志保留。额外只读回执查询误用不存在的表，随后按 receipts 原表核对。
+
+本次在各自原运行镜像上仅叠加七个后端/API 文件，API 镜像 c02804c2d1db、worker 镜像 9673673bed35；部署前确认源码基线一致，并按原有 390 秒宽限平稳停止 worker，再仅更新 API/worker。web、数据库容器 ID 与镜像均未变，无迁移、重新分析、内容重写或额度调整；运行源码哈希与本机一致，镜像内私有配置及 .data 排除核验通过。普通历史页的缺失图片在访问时按需获取，没有启动全站批量重抓；原站仍不可访问的图片保留有界失败及前端省略行为，不能据本次样本宣称全部来源成功。
+
+本机证据位于 .data/verification/image-repair-20261008/，服务器备份与恢复入口为 .data/image-repair-20261008/，其中 baseline.json、original/、stage/、build-*-final.log、stop-worker.log、deploy.log、verified-runtime.json、deploy.compose.yml 与 rollback.compose.yml 保留本次部署依据。后续复用当前镜像时，在原两层 Compose 后叠加 deploy.compose.yml，仅启动 api/worker；按常规 Dockerfile 从最新源代码重建时无需该镜像叠加文件。回退先核对后续改动，恢复 original/ 中八个既有文件并移除新增 media/worker-images.ts，在原两层 Compose 后叠加 rollback.compose.yml，按相同宽限平稳停止 worker 后，以 --no-deps --no-build --force-recreate 仅恢复 api/worker，不恢复数据库或环境文件。本次代码尚未提交和推送 GitHub。
+
+
+## 2026-10-08 公开摘要配图全量检查
+
+用户询问其他文章是否有同类问题及未来预防。以北京时间 09:58:19 的公开、合格、已释放新闻类文章为冻结范围，检查 740 篇；其中 562 篇有候选配图地址，对应 541 个不同图片 URL，178 篇没有候选图。检查前仅 39 篇至少缓存了一个尺寸，16 篇四个尺寸齐全；缓存缺失本身不能判作加载失败。通过 worker 的既有 guardedFetch 通道、两个并发，检查候选图实际解码并生成 image-720、image-1200、image-1600 和 full 四个尺寸，不调用模型，不改文章、发布状态、代理或定时任务。完成时间为 10:09:13；551 篇成功取得图片并缓存四个尺寸，11 篇的四个不同候选 URL 持续返回上游 403。首轮另有三张 fetch failed，经一次有界复测全部恢复，分别来自 VFX Voice、Cinema Technology 和 TV Tech。没有重复请求确认的 403 来尝试绕过限制。
+
+TheWrap 的另一篇 qgp4mb4bc1npyd8y9i3g7nob4，API 原直连同样返回 HTTP 200、text/html 的 Client Challenge，说明并非孤立文章问题；修复后的公网图片请求已返回 200、JPEG、53,464 字节。British Cinematographer 的 ns68umnmdffsbiftze4i76ypn 原图返回 403，其实际公网签名图片请求在 26.12 秒后返回 502，确认仍存在加载失败。全量数字来自 worker 取图、解码与缓存检查，未逐篇做原生浏览器或移动视口验收。
+
+剩余 11 篇如下。Newsshooter 的八篇共用 B&H 的 affiliateimages/bh_video-specials-728x90.jpg 广告候选；抽查 Sony FX5 页已存正文，仅有 128×128 头像及两个广告地址，无合适正文照片。这些候选不应作为摘要配图，即使未来访问成功也应先排除；本次没有修改选图规则或文章元数据。British Cinematographer 三篇是真实正文配图，但现有取图通道收到 403。
+
+| 来源 | 页面名称 | 详情 |
+| --- | --- | --- |
+| British Cinematographer | Oliver Stapleton BSC 谈电影摄影的艺术、技艺与协作 | [打开](https://filmtech.lumenghe.com/items/ns68umnmdffsbiftze4i76ypn) |
+| Newsshooter | Sony FX5 再次延期，欧洲商店将首批发货日改至 2026 年 11 月 16 日 | [打开](https://filmtech.lumenghe.com/items/z2ye3onun9onz9g3fbv2i600o) |
+| Newsshooter | Speed Booster 有效光圈计算器自动换算光圈、增光挡数与等效焦距 | [打开](https://filmtech.lumenghe.com/items/uhwn0c69ykcyaxm86d3p6cgfc) |
+| Newsshooter | Teradek 与 RaceOn 如何在偏远地点稳定开展多机位直播 | [打开](https://filmtech.lumenghe.com/items/rje9t57v5brm9bb5sh0p24wtp) |
+| Newsshooter | 适用于 Astera Titan 与 Helios 的 DoPChoice SNAPGRID CORE | [打开](https://filmtech.lumenghe.com/items/sf7f2cdbsrw2y32r2injvf4z1) |
+| Newsshooter | Hedge 发布 OffShoot 26.3，新增 Canister LTO 归档集成 | [打开](https://filmtech.lumenghe.com/items/zm4nahpikhjx3yb9nvwgombpk) |
+| Newsshooter | Sony 为 AXS-AR3 发布固件 1.30，支持 macOS Tahoe 与 Apple M5 系列电脑 | [打开](https://filmtech.lumenghe.com/items/twtd0bwuuqp2ijbd0qj3aft1z) |
+| Newsshooter | Adobe 扩展 Gemini 与 Claude 中的创意和生产力工具 | [打开](https://filmtech.lumenghe.com/items/xjq8aayyva8ymoztv47c0o1y1) |
+| Newsshooter | Adobe 完成收购 Topaz Labs | [打开](https://filmtech.lumenghe.com/items/bo7nbtavnctlzqj2awb7pv74m) |
+| British Cinematographer | ARRI 与 HONOR 联合推出联名影像旗舰 HONOR Magic9 Pro Max | [打开](https://filmtech.lumenghe.com/items/owgaoiwgsb7lr39wwxorcqxye) |
+| British Cinematographer | Taylor Clemons 如何为《Obsession》打造“模糊噩梦”影像 | [打开](https://filmtech.lumenghe.com/items/m9c45st4r9f1fpeuyffll0i2g) |
+
+未来已具备的措施为普通摘要和历史补录预热、缓存缺失时由 worker 按需取图、成功图片持久缓存。尚未实施的建议为：持久记录每张候选图的健康状态与失败原因，并监控 media.prepare 结果中的 failed 数量，因为任务 completed 不代表每张图成功；对瞬时网络和 5xx 做有限重试，对持续 403、404 及非图片响应区别处理；完善广告/联盟横幅过滤，优先实际下载验证成功的正文候选，全无合适可用图时在初始页面省略图片区域，避免失败后空框闪现。图片依赖外部来源，无法保证原站删除或访问政策变化时始终可加载。本次是检查与缓存补齐，没有新增定时巡检、自动重试或前端改动。
+
+本机证据在 .data/verification/image-audit-20261008/，包含 inventory.json、audit.log、final.json、rechecked.json、summary.json 和 public-samples.json。服务器共享数据卷 /data/image-audit-20261008/ 保存相应检查快照；一次性检查脚本保留在服务器 .data/image-repair-20261008/audit.mjs，没有注册服务或调度。原修复恢复入口仍按上一节操作。
+
+补充实际尺寸复核：551 篇成功取图的文章中，22 篇共用 12 个小尺寸或极端比例候选，按现有选图阈值（宽至少 200、高至少 100、宽高比不超过 5、纵横比不超过 4）应进一步检查。已明确的例子包括 WordPress 的 72×72 emoji、Flipboard 的 30×30 标识及 73×24 的社交关注按钮；另有小书封与长条宣传图。候选元数据未提供尺寸时，现有选择器会先放行，下载后目前未将真实尺寸回写到选图判断。这是选图质量问题，与 11 篇加载失败分开统计；不能把 551 篇成功下载解释为 551 篇均已视觉确认适合做配图。小图候选证据另存本机 small-candidates.json。未来建议在 worker 下载后的实际尺寸与内容类型基础上再次筛选，过滤已确认的表情、按钮、广告，并从原文已有候选中选取可用正文图片。
+
+
+## 2026-10-08 摘要配图健康验证、历史修复与有限恢复
+
+按用户“继续下一步，全部解决”的要求，完成下载后选图验证、持久健康记录、有界重试、后台监控、历史处理与生产发布。新增增量迁移 0041_image_health.sql，按图片 URL 哈希保存 ready、pending、unavailable、rejected 状态、实际尺寸、失败原因、连续尝试次数、检查和最近成功时间、下次重试及处理租约。公开摘要只展示已通过真实图片解码和尺寸筛选、且 image-720、image-1200、image-1600、full 四种缓存齐全的候选；保持正文优先和原文顺序，最多检查八个候选，首图不可用时选后续有效正文图。广告联盟横幅、表情、社交按钮和其他既有页面装饰规则提前排除；元数据缺少尺寸的图片下载后再按实际宽高复核。未验证或缓存缺失的合格公开详情按十分钟去重进入既有 media.prepare，不调用模型；worker 内部读取关闭该修复入口，避免自循环。前端仅在图片实际加载成功后展示图片区域，并处理 hydration 前已成功或失败的情况，失败与无图均不显示占位框。
+
+以本次冻结的 740 篇公开、合格、已释放新闻类摘要完成历史处理，最终 547 篇有合适且四尺寸缓存齐全的配图，193 篇纯文字。其中 178 篇原本没有候选图，另 15 篇原候选因广告、小图或不可访问而省略：八篇 Newsshooter 联盟广告、三篇 British Cinematographer 持续 403、三篇 postPerspective 社交按钮及一篇 ProVideo Coalition 小标识。此前发现的 22 篇小尺寸或极端比例候选中，18 篇已换成原文已有的有效正文图，四篇无合适替代；如 Y.M.Cinema 的 Canon 镜头页排除 72×72 emoji 后改用 1600×900 产品照片，Cinema Technology 的七篇改用已有较大正文候选。British Cinematographer 的 Obsession 另两个候选也返回 403，合计三篇的五个 URL 不可访问，没有通过重复请求尝试绕过限制。最终健康表为 542 个 ready URL、37 个 rejected URL、五个 unavailable URL，没有 pending；健康 URL 数与文章数不同。全部 740 篇发布记录的逐项哈希与操作前相同，没有重写摘要、评分、标签、精选状态或模型结果。
+
+瞬时网络、超时、5xx 和 429 失败最多尝试三次，普通首次失败至少两分钟、第二次至少十分钟后才有资格重试；429 至少十五分钟并尊重 Retry-After。复用现有每十分钟 ops.recover，每次最多排十张到期图片，同一验证任务去重十分钟，跨进程九十秒租约防止重复下载；403、404、非图片和无效图片不自动重复尝试。固定拒绝需要以后在来源条件改变或人工确认后，对准确 URL 调用 validateLeadImage(url, sourceId, true) 做一次验证，或随原文新图片 URL 正常处理，不重跑模型和文章分析。后台 /admin/runs 新增“摘要配图”卡，列出数量、来源、原因、检查时间及下次重试；已实际登录核对 API 与后台 HTML 均返回 200，匿名接口仍返回 401。新 worker 的定时恢复已实际运行成功，detail.images.scheduled=0，本轮验证时没有到期任务，也没有新结果未知的付费回执。
+
+216 项独立空库后端及桥接测试、26 项前端测试、类型检查、生产构建、本地及公网各 33 项 smoke 通过。新增测试使用本地桩验证真实小图拒绝与后续候选、403 和 HTML 的持久省略、瞬时故障三次上限、到期去重、并发验证，以及实际 React 的 SSR/加载/失败/更换 URL/快速 hydration 行为。公网逐篇核对全部 740 个详情响应和 547 张实际图片响应，最终零失败；八个代表页面的实际 SSR 核对通过，涵盖两个 TheWrap、广告、三篇 British Cinematographer、emoji 替换和小书封替换。首轮批处理快照有一篇 Sony FX3A 的候选正在由并行 worker 验证，初快照为无图；完成后最终独立读取全站记录，确认该图 ready 并追加实际公网四尺寸检查，最终数字为 547/193，保留首快照与差异，不将该时间差判作加载失败。SSR 初验也误把 Canon emoji 页预期写为无图，改按有效正文图的已核实结果复验通过。最终本地预览 API 初次启动因测试签名变量名称写错被生产启动防护拒绝，补齐隔离测试配置后完整 smoke 通过；运行辅助检查初次误用 job_runs.result，按 detail 实际列修正后通过，保留失败日志。
+
+本轮 Search 原生先收到用户改变页面提示，重新读取时真实超时；查看既有恢复服务和当前辅助进程后，依据本次真实超时回执执行一次正常终止。首次恢复命令引用了错误回执 ID，被脚本拒绝且未终止进程；改用准确原生调用 ID 后返回 terminated-awaiting-ui-verification。重建会话时 ScreenCaptureKit -3801 拒绝捕捉，当前浏览器连接清单为空，因此本轮未完成原生视觉和移动视口验收，没有为权限拒绝再次重启服务。组件运行、实际公网图片与 SSR 通过不表述为本轮 Search 视觉通过；前一阶段主问题文章在 Search 中实际显示图片和大图的证据仍按历史记录保留。
+
+部署前备份目标源码、固定三个回退镜像并完成数据库 pg_dump；增量迁移后按原有 390 秒宽限平稳停止 worker，先上线新 worker 并处理历史记录，再切换 API 和 web。各角色在各自原运行镜像上叠加受影响文件，前端其他源码与本地逐项一致后使用已验收的构建产物；API 镜像 13a83405d21a、worker 镜像 5804b1e08fbd、web 镜像 faad555a7cf7。运行源码、web 服务端构建哈希与本地相等，镜像内无私有配置或 .data，数据库容器与镜像保持原值。没有变更代理拓扑、模型预算、正文采集权限或推送配置。生产正常 worker 继续原有任务，历史维护和验证子进程明确禁用模型、采集及推送；临时本地预览和独立测试 PostgreSQL 在验收后停止，证据保留。本轮及前一阶段图片代码尚未提交或推送 GitHub，保留工作区其他任务的未提交改动。
+
+本机恢复与证据入口为 .data/verification/image-complete-20261008/，服务器为 .data/image-complete-20261008/，共享数据卷 /data/image-complete-20261008/ 保存冻结清单、初批处理、最终独立读取及后台健康记录。本机 public-check-final.json、acceptance-final.json、projection-changes-final.json、ssr-check.json、runtime-health.json、verified-runtime.json 和各测试日志保存验收依据；原始文件、baseline.json、database-before.dump、部署清单、构建日志、deploy.compose.yml、rollback.compose.yml 均保留。复用当前运行镜像时在原 docker-compose.yml 与 deploy/tencent.compose.yml 后叠加本轮 deploy.compose.yml，以 --no-deps --no-build 启动所需角色；从最新源代码正常构建无需该叠加文件。回退先核对后续变更，恢复 original/ 的本轮目标文件并移除本轮新增 media/health.ts 和 0041 迁移源码，再以本轮 rollback.compose.yml 平稳切回 api、worker、web。新增 image_health 表为兼容增量，回退不删除健康表、不恢复整库、不覆盖环境及其他会话成果。
+
+
+## 2026-10-08 私有日志页邮件回复按钮
+
+用户授权在 /log/ 的用户反馈卡片增加“回复邮件”，点击使用系统默认邮件应用新建草稿，收件人为反馈中的单个有效邮箱，链接主题含 FilmTechNews 与反馈编号，正文完整预填现有处理备注并规范换行。备注可在客户端编辑；无备注时正文为空，未填写邮箱或邮箱不适合单个收件人链接时禁用按钮并说明原因。邮箱、主题和正文分别做百分号编码，避免用户提交的问号、井号、与号、加号及换行被当作额外邮件字段。反馈内容继续按纯文本显示，只有既有“标为已查看”会更新反馈状态，打开草稿不记录为已回复。
+
+经用户另行明确授权，通过 macOS 邮件的通用设置将默认邮件阅读器从 Arc 改为网易邮箱大师，系统 mailto 关联已独立核对。Search 原生从隔离反馈样本实际点击按钮后，大师正确预填了单个收件人和完整中文、多行及特殊字符备注，发件人为用户的 BFA 账号，正文修改成功。标准 mailto 不强制指定发件账户，其他设备或以后切换账号时仍应核对发件人。本机大师 V4.17.24.1343 忽略标准 subject 参数，中文、英文和调整参数顺序的三个样本均未预填主题；页面已提示必要时手动填写 FilmTechNews 用户反馈回复及反馈编号，不宣称客户端主题预填通过。大师沿用已有账号签名，本次未修改签名或账号配置。所有隔离验收草稿均选择不保存，没有发送邮件，没有更改真实反馈或新增生产反馈。
+
+220 项新空库后端及桥接测试（含四项新增邮件链接回归）、26 项前端测试、23 项监工规则测试、类型检查、web 生产构建、本地及公网各 33 项 smoke 通过。真实 Search 已读取线上两条反馈、新回复链接及更新后的说明并查看截图；未点击真实反馈发信。日志页面和 feedback.js 匿名请求仍为 401。原生首次连接超时后，先查既有恢复服务，再依据本轮真实超时回执和当前辅助 PID 做一次正常终止，重建会话后完成邮箱偏好、Search 页面、点击和截图验收；Chrome 扩展新标签/清理调用超时，未冒充 Chrome 验收通过。没有移动视口或跨浏览器验收。
+
+仅备份、校验并更新 deploy/watchdog/index.html、feedback.js 和受保护静态目录的对应文件，更新前重新核对原始哈希，线上静态文件采用同目录临时文件加 rename；无需 Nginx reload、容器重建或数据库迁移，API、web、worker、数据库容器 ID 和镜像均保持原值。工作区既有其他任务修改保留，本次未提交或推送 GitHub。本机证据及原文件位于 .data/verification/feedback-reply-20261008/，服务器恢复入口为 .data/feedback-reply-20261008/，包括 original/、before.sha256、stage/ 和容器前后清单。回退先核对后续修改，再用 original/source-* 与 original/live-* 仅恢复对应日志源码与静态文件；不要覆盖数据库、环境或整份其他会话记录。默认邮件应用如需回退，在 macOS 邮件通用设置选择此前的 Arc。
+
+
+同日补充：按用户要求，邮件正文改为上方处理备注、下方原反馈引用。引用包含反馈编号、原提交时间（北京时间，UTC+08:00）、反馈者邮箱、存在时的相关页面，以及完整意见原文；逐行加标准邮件引用前缀，保留空行、多段和特殊字符，不截断长反馈。无备注时保留上方空白回复区并仍带原反馈；缺少时间显示未提供，不生成当前时间或编造字段。引用使用原反馈 created_at，不使用最近处理/更新时间，未包含内部状态、审计或私有截图地址。
+
+Chrome 原生独立测试标签实际点击隔离样本后，网易邮箱大师将引用显示为紫色竖线及文字的区块，日期、编号、联系方式、相关页面、意见原文与段落完整；编辑上方回复后，下方引用仍保持原值，发件账号仍为用户 BFA 账号。测试草稿选择不保存，没有发送邮件；Search 当前用于另一视频发布流程，本轮未争用其窗口，也不把 Chrome 验收称为本轮 Search 验收。大师主题参数限制沿用上一段记录。
+
+本轮六项邮件链接回归测试覆盖字段完整、北京时间换算、原文空行与换行、约五千字原文不截断、缺少元数据、注入编码及无状态修改；全量 222 项新空库后端/桥接测试、26 项前端测试、类型检查、构建、本地及公网各 33 项 smoke 通过。仅更新上述两个日志页源码及受保护静态文件，更新前再次比对原哈希，静态替换后运行源码与本机 SHA-256 相等，四个项目容器与镜像均未变；匿名脚本请求仍为 401，无数据库或反馈状态修改。恢复入口为本机 .data/verification/feedback-quote-20261008/ 与服务器 .data/feedback-quote-20261008/，原文件在 original/，服务器另保留 before.sha256 与容器前后清单。回退仅恢复本轮两份对应源码/静态文件，保留前一轮回复按钮及邮件应用设置；先核对后续变更，不覆盖其他任务修改。临时预览与隔离测试数据库在验收后停止，工作区未提交或推送 GitHub。
+
+
+同日模板续改：按用户指定，正文首行固定使用“FilmTechNews 用户反馈回复｜反馈编号 #{当前编号}”，主题参数同步使用同一模板；首行下空一行保留原处理备注，再空一行加入“感谢反馈！”，再空一行放原反馈引用。编号取实际反馈 id，不将示例 #1 固定写入所有邮件。页面说明同步提示首行可剪切到主题栏，原引用内容、提交时间与段落继续保留。
+
+本轮 Chrome 原生独立样本进入网易邮箱大师后，实际确认首行标题、完整原备注、空行、感谢语和紫色引用区块顺序正确；将首行剪切并粘贴到主题栏后，主题完全一致，备注、感谢语与原引用均保留。草稿选择不保存，没有发送邮件。六项邮件回归、222 项独立空库后端/桥接测试、26 项前端测试、类型检查、构建、本地与公网各 33 项 smoke 通过；匿名 feedback.js 仍为 401。仅更新两个日志页源码及对应静态文件，更新前哈希重核、备份与同目录 rename 后的源码/运行哈希一致，四个项目容器及镜像保持原值，无数据库或真实反馈修改。
+
+恢复入口为本机 .data/verification/feedback-template-20261008/ 和服务器 .data/feedback-template-20261008/，original/ 保留本轮改动前文件，服务器 before.sha256 及容器前后清单保留核对依据。回退先核对后续修改，再仅恢复本轮日志源码与静态文件；前两轮回复按钮、引用功能和默认邮件应用设置继续保留。临时预览和本次隔离测试数据库已停止，工作区其他任务改动未覆盖，本次未提交或推送 GitHub。
+
 ## 2026-10-11 静态来源标识权限与 web 崩溃修复
 
 生产日志确认北京时间 08:59:12、08:59:41、08:59:43、08:59:49 四次进程退出，前三次为 source-logos/mixonline.svg，第四次为 source-logos/animation-magazine.ico，均报 EACCES 和未处理的 ReadStream error 事件。原 web 容器自 10 月 8 日创建以来累计重启 10 次，保留日志中的 10 条错误均涉及这两张图；不是 OOM。运行进程为 node 用户，两张构建产物均为 root:root、0600，静态文件目录扫描仅发现这两张不可读资源。本机原始 public 文件也为 0600，10 月 8 日增量镜像的 COPY 构建产物步骤默认赋予 root 所有权并保留源权限，由此形成 node 用户无法读取的文件。原 server.ts 在 stat 成功后直接 createReadStream(file).pipe(res)，异步流错误没有进入请求 Promise 的 catch，导致进程退出；Node.js 错误事件及 pipeline 行为参见 https://nodejs.org/api/events.html#error-events 和 https://nodejs.org/api/stream.html#streampipelinesource-transforms-destination-callback。
@@ -452,3 +547,31 @@ scripts/smoke.ts 加入来源目录页面、全部 32 个配置中的标识及�
 本机证据 .data/verification/static-guard-20261011/，服务器证据 .data/static-guard-20261011/。复用当前生产镜像时，在原 docker-compose.yml、deploy/tencent.compose.yml、.data/image-complete-20261008/deploy.compose.yml 后叠加本轮 deploy.compose.yml，仅以 --no-deps --no-build 更新 web。以后任何增量镜像部署前，必须先执行 docker run --rm --network none --entrypoint node <候选镜像> apps/web/static-assets.ts，退出 0 后再切换；完整源码构建已有镜像构建检查。回退使用本轮 rollback.compose.yml，指向保留读取流防护和正确权限的上一镜像 filmtechnews-static-guard-web-rollback:20261011，只切换 web，不恢复数据库。恢复源码前按 baseline.json 核对后续改动，原始文件在 original/，新增 static-assets.ts 在切回旧 server.ts 后可保留，不影响旧服务。
 
 为保留后续重建所需防护，本轮单独同步 Dockerfile、web 服务及静态检查、静态回归测试、smoke 和 CI 工作流，以及这两节故障与防复发记录到项目仓库；既有其他未提交代码和日志改动不纳入该提交。GitHub 工作流的实际远端结果需以本轮提交对应的 Check 运行记录为准，本机通过不代表远端运行已完成。
+
+后续远端核对：防护提交 be4acc5 已推送 origin/main；[GitHub Check](https://github.com/HoraceLuBFA/FilmTechNews/actions/runs/38147160299) 对该提交完成实际运行，check 与 docker 两个任务均为 success，包括完整 Docker 构建、运行用户静态检查及容器 smoke。服务器正在运行的防护源码与该提交对应文件内容相等；本机及云端最新证据保存 github-ci.json 和 acceptance-final.json。其余已有未提交修改继续保留。
+
+## 2026-10-12 精选门槛统一为 60 分并刷新历史列表
+
+用户在查看当前评分标准、生产只读模拟及桌面完整候选清单后，明确授权将所有可参与精选的信源门槛统一为两次评分平均值 60 分（含），刷新当前历史精选，未来按同一门槛执行；评分标准保持不变。industry/selection.ts 的 T1、T1_5、T2 均为 60，understandFloor 仍为 50。评分提示词与预筛文件的 SHA-256 均与操作前一致，生产评分版本仍为 selection-score@619c281751。相关性、人工覆盖、来源交叉印证、EXCLUDE_MP、版权和公开访问边界继续生效，未将“所有来源”解释为解除这些非分数条件。
+
+新增 editorial/selection-refresh.ts 和 scripts/refresh-selection.ts，默认以只读事务预览，实际执行必须匹配该预览的完整计划哈希。计算复用当前文章版本的原始两次整数分数，以总和 ≥120 判断；保留原模型分析不可变，新增 origin=rule 的门槛派生记录，并保存原分析 ID、原门槛、运行编号和复用标记。整批派生分析、统一 publishArticleTx 发布及审计处于同一事务，失败全部回滚；人工编辑继续优先。对已有材料使用明确的本轮释放时间，跳过历史精选推送，不调用模型、不改摘要，也不重建历史报刊。重复执行不会继续新增派生分析或改变发布结果。
+
+生产 worker 平稳停止并确认退出码 0、无在途请求后，保存 27,617,497 字节的自定义格式数据库备份，并通过 pg_restore --list 验证目录可读。22:51:37（北京时间）的完整计划覆盖 878 篇公开合格文章，878 篇均有当前版本的合法双次评分，无跳过项。新增 868 条门槛派生分析，295 条公开发布记录从未精选转为精选，没有撤下既有精选；精选文章从 78 篇增至 373 篇，按既有事件归组的卡片从 69 张增至 337 张。Y.M.Cinema 三篇及 Variety 一篇共四篇仍受交叉印证要求限制。刷新前后全部发布记录的标题、原标题、摘要、分类、标签、分数、原文 URL、发布时间、入库时间、时间线和历史回填标记的聚合哈希相等；所有原模型分析、回执数、实际请求数、预算和历史报刊的数量或完整内容哈希均相等。刷新自身没有模型调用。
+
+API 与 worker 分别更新为 filmtechnews-selection60-api:20261012、filmtechnews-selection60-worker:20261012，候选镜像以其对应 10 月 8 日的已部署镜像为基础，仅加入门槛文件和本次刷新模块、脚本。以实际 node 用户、无网络启动验证导入及全部门槛，并检查镜像未包含 .env、.codex-bridge.env、.preview.htpasswd 或 .data；两角色运行时实际导入都返回三个 60 分门槛及原评分提示词版本。web、数据库、模型桥接、预算和采集设置保持原配置；web 与数据库的容器 ID、启动时间未变。worker 已恢复常规采集与分析，22:53:58 定时监测 status=ok、problems 为空。
+
+本机类型检查、前端生产构建、31 项前端测试、225 项隔离空库后端/桥接测试、本地及公网各 67 项 smoke 均通过。新增三项回归覆盖所有分级和 60/59.5 分边界、只读预览和过期计划拒绝、旧证据及人工摘要保留、交叉印证、同步发布、无模型请求与历史推送、重复执行。22:56:03 公网完整四页精选快照共有 373 个唯一文章 ID，九页精选时间线共有 337 个唯一卡片，全部 295 个新增详情逐篇确认 selected=true、标题及分数不变，四个待印证详情仍为 false，精选 RSS 验证通过。真实 Search 在独立测试标签实际读取线上首页并检查截图，显示 60、61、64、67、70 等新增精选文章；随后用户切换至其他页面，停止继续争用原生窗口，没有声称详情点击或移动端验收通过。测试标签因用户正在使用窗口而保留，不能盲目关闭当前用户标签。
+
+本机恢复入口 .data/verification/selection-60-release-20261012/，服务器为 .data/selection-60-20261012/，共享数据卷为 /data/selection-60-20261012/。保留 original/、before.sha256、containers-before.txt、database-before.dump、preview.json、applied.json、integrity-before.json、integrity-after.json、构建日志及公网逐篇核对。复用生产镜像时，在 docker-compose.yml、deploy/tencent.compose.yml、.data/image-complete-20261008/deploy.compose.yml、.data/static-guard-20261011/deploy.compose.yml 后叠加本轮 deploy.compose.yml，仅以 --no-deps --no-build 更新 api、worker；完整源码构建已包含新门槛，不需要增量叠加。
+
+回退先平稳停止 worker，并核对后续文章版本与最新分析；使用本轮 rollback-selection.ts 和 applied.json，仅撤销本轮创建且仍为最新的规则分析，通过统一发布入口恢复旧精选及追加同步撤回记录。任何后续分析或版本变化都会拒绝整批回退，须先合并；不恢复整库或覆盖反馈及新稿。再恢复 original/selection.ts，并在相同前四层 Compose 后叠加 rollback.compose.yml 切回本轮之前的 API/worker 镜像。同步账本与审计保留本次正向和回退记录。其余工作区修改保持原状，本次未提交或推送 GitHub。
+
+## 2026-10-12 本地、腾讯云与 GitHub 源码归一
+
+按用户“同步本地、云端、GitHub 等各种地方，确保全部更新到最新状态”的要求，整理本项目此前已完成但尚未提交的图片健康、摘要链接、私有日志回复、浏览器恢复工具和本轮 60 分精选改动，将代码、测试与已有运维记录纳入同一版本。腾讯云部署目录是源码快照，没有 .git；以逐文件 SHA-256 核对实际源码，不用历史分支名或镜像标签代替内容检查。初验共 612 个源码和资料文件，云端只缺六个新增测试或恢复工具，另有五个测试、指令和日志文件较旧。补齐前检查目标哈希并备份，既有云端日志全部非空原文行均保留在本地完整版，没有覆盖云端独有记录；补齐后 612 个文件零差异。私有日志页面实际服务目录中的 index.html、feedback.js 与源码一致，本机恢复工具的安装副本也与项目脚本一致，不重装或重启健康的恢复服务。
+
+运行容器另行核对发现，API 和 web 已与最新源代码一致，worker 仍有六个较旧的共享文件：industry/site.ts、industry/changelog.json、publication/pool.ts、tags.ts、topics.ts 和 contracts/src/site.ts。本轮以原 selection60 worker 镜像为基底，只补这六个文件，候选以实际 node 用户和无网络模式核对内容、导入和三个 60 分门槛，确认没有私有环境或 .data，再沿原五层 Compose 叠加本轮 deploy.compose.yml，仅更新 worker 为 filmtechnews-sync-worker:20261012，保留 390 秒停机宽限。切换后 API 222 个、worker 206 个、web 129 个运行文件均与本地逐项相同，web 检查包含实际服务端构建文件。API、web、数据库容器 ID 保持原值，所有角色环境及 HostConfig 哈希、私有配置文件哈希均与切换前相同；代理、模型、额度、采集设置和数据卷未变。没有再次刷新历史精选、重评分、迁移、导入种子或恢复整库，生产继续正常处理新稿，核查时精选已由刷新完成时的 373 增至 375 篇，合格公开文章由 878 增至 881 篇，这些为持续运行中的时间点快照。
+
+本轮重新通过类型检查、31 项前端测试、47 项 Python 监工与恢复工具测试、静态资源预检及切换前后各 67 项公网 smoke。前一节同一源码的 225 项隔离空库后端/桥接测试、生产构建和本地 67 项 smoke 证据继续保留，本轮没有修改功能实现或重建网页。同步归档随全部已完成改动提交至个人仓库 origin/main，不向上游 AIHOT 推送，也不将 .env、认证文件、数据库、缓存或 .data 纳入 Git。提交后的实际 GitHub Check 结果单独保存在同步验收记录中，不能把本机检查通过当成远端流水线完成；本轮没有新增原生页面交互或移动端验收，60 分规则的 Search 证据沿用上一节。
+
+本机证据和未提交文件备份为 .data/verification/sync-latest-20261012/，服务器为 .data/sync-latest-20261012/，包含源码比对、运行文件比对、容器和配置哈希前后核查、传输归档、候选构建、部署、原始目标备份及 release.json。完整源码与最终提交逐文件核对后保存提交标识，服务器没有 Git 工作区也可以据此确认版本。回退本轮运行更新时先核对后续修改，在原五层 Compose 后叠加本轮 rollback.compose.yml，以 --no-deps --no-build --pull never --force-recreate 仅将 worker 切回 filmtechnews-selection60-worker:20261012；API、web、数据库和 60 分历史精选数据保持不动。若需恢复本轮补齐的源码或日志，先按 source-baseline.json、sync-plan.json 和 original/ 判断后续变化，只处理对应目标，不删除目标端额外文件、不覆盖环境或其他任务成果。

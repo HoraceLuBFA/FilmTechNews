@@ -1,7 +1,7 @@
 // Image fetch, resize and cache, shared by the signed image proxy and the vision analysis: a (mode, url)
 // is fetched once through the egress route and both get the same file.
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
 import { config } from "../config.ts";
@@ -18,6 +18,18 @@ let originalBytes = 0;
 const inflight = new Map<string, Promise<{ body: Buffer; type: string }>>();
 const originals = new Map<string, Promise<GuardedResponse>>();
 const failures = new Map<string, { until: number; error: unknown }>();
+
+export class ImageFetchError extends Error {
+  readonly code: string;
+  readonly status?: number;
+  readonly retryAfterSeconds?: number;
+  constructor(code: string, status?: number, retryAfterSeconds?: number) {
+    super(status ? `upstream ${status}` : code);
+    this.code = code;
+    this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
 
 // Responsive candidates and a later lightbox can request the same source in successive turns.
 // Keep at most 32 MiB / 32 originals for one minute as well as sharing in-flight downloads.
@@ -71,7 +83,12 @@ function original(url: string): Promise<GuardedResponse> {
 
 async function fetchOriginal(url: string): Promise<GuardedResponse> {
   const res = await guardedFetch(url, { timeoutMs: 20_000, maxBytes: 15 * 1024 * 1024, headers: { accept: "image/avif,image/webp,image/*,*/*;q=0.8" } });
-  if (res.status !== 200) throw new Error(`upstream ${res.status}`);
+  if (res.status !== 200) {
+    const retryAfter = res.headers.get("retry-after");
+    const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter)
+      : retryAfter ? Math.max(0, (Date.parse(retryAfter) - Date.now()) / 1000) : undefined;
+    throw new ImageFetchError("http", res.status, Number.isFinite(seconds) ? seconds : undefined);
+  }
   return res;
 }
 
@@ -131,14 +148,27 @@ function cacheFile(url: string, mode: string): string {
   return path.join(CACHE_DIR, key.slice(0, 2), key);
 }
 
-async function produce(url: string, mode: string): Promise<{ body: Buffer; type: string }> {
+/** Cache-only read shared with API processes that delegate cold downloads to the worker. */
+export async function cachedImage(url: string, mode: string): Promise<{ body: Buffer; type: string } | null> {
   const file = cacheFile(url, mode);
   try {
-    const [body, meta] = await Promise.all([readFile(file), readFile(`${file}.type`, "utf8")]);
-    return { body, type: meta };
+    const [body, type] = await Promise.all([readFile(file), readFile(`${file}.type`, "utf8")]);
+    return { body, type };
   } catch {
-    // not cached
+    return null;
   }
+}
+
+export async function hasCachedImage(url: string, mode: string): Promise<boolean> {
+  const file = cacheFile(url, mode);
+  try { await Promise.all([access(file), access(`${file}.type`)]); return true; }
+  catch { return false; }
+}
+
+async function produce(url: string, mode: string): Promise<{ body: Buffer; type: string }> {
+  const file = cacheFile(url, mode);
+  const cached = await cachedImage(url, mode);
+  if (cached) return cached;
   const res = await original(url);
   const image = await resizeImage(res.body, res.headers.get("content-type") ?? "", mode);
   await mkdir(path.dirname(file), { recursive: true });
@@ -180,7 +210,7 @@ export async function convertAnimated(url: string, mode: string): Promise<number
 /** Deterministic output for a signed rendition: the request's Accept header never changes the bytes. */
 export async function resizeImage(body: Buffer, upstreamType: string, mode: string): Promise<{ body: Buffer; type: string }> {
   const ico = decodeIco(body);
-  if (!upstreamType.startsWith("image/") && !ico) throw new Error("upstream is not an image");
+  if (!upstreamType.startsWith("image/") && !ico) throw new ImageFetchError("not-image");
   const type = ico ? "image/png" : upstreamType.split(";")[0]!;
   if (/icon$/.test(type) && !ico) throw new Error("unreadable icon");
   const avatar = mode === "avatar" || mode.startsWith("avatar-");
