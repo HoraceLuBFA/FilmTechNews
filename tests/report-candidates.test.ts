@@ -1,5 +1,5 @@
 import { gate, stub, tag } from "./setup.ts";
-// A selected item released across the 08:00 boundary must appear in the next issue exactly once.
+// Reports attribute selected items by source publication time, including delayed releases.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
@@ -7,7 +7,7 @@ import { closeDb, sql } from "@aihot/backend/db";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { stopBoss } from "@aihot/backend/jobs/queue";
 import { publishArticle, publishArticleTx } from "@aihot/backend/publication/publish";
-import { candidates, composeDaily, composeWeekly, composeMonthly } from "@aihot/backend/reports/compose";
+import { candidates, composeDaily, composeWeekly, composeMonthly, refreshReports, catchUpReports } from "@aihot/backend/reports/compose";
 
 const T = tag();
 const SOURCE = `test-report-boundary-${T}`;
@@ -47,18 +47,18 @@ test("historical weekly and monthly reports include backfills and respect an exp
     if(kind==="weekly") {
       assert.equal(r!.revision,2);
       const [old] = await sql`SELECT content FROM report_revisions WHERE report_id=${r!.id} AND revision=1`;
-      assert.equal(old!.content.metrics.selectedCount,0);
+      assert.equal(old!.content.metrics.selectedCount,2);
     }
   }
   await composeWeekly("2020-W07", "later scheduled regeneration");
   const [regenerated] = await sql`SELECT content FROM reports WHERE kind='weekly' AND key='2020-W07'`;
   assert.ok(regenerated!.content.storyOrder.includes(inside));
   assert.ok(regenerated!.content.storyOrder.includes(later));
-  assert.equal(regenerated!.content.generator.mode,"historical");
+  assert.equal(regenerated!.content.generator.mode,undefined);
 });
 after(async () => {
-  await sql`DELETE FROM reports WHERE (kind='weekly' AND key='2020-W07') OR (kind='monthly' AND key='2020-02')`;
-  await sql`DELETE FROM reports WHERE kind = 'daily' AND key IN ('2020-01-02', '2020-01-03', '2020-01-04', '2020-01-05', '2020-02-02', '2020-02-03')`;
+  await sql`DELETE FROM reports WHERE (kind='weekly' AND key='2020-W07') OR (kind='weekly' AND key IN ('2020-W02','2020-W01')) OR (kind='monthly' AND key IN ('2020-02','2020-01','2019-12'))`;
+  await sql`DELETE FROM reports WHERE kind = 'daily' AND key IN ('2020-01-02', '2020-01-03', '2020-01-04', '2020-01-05', '2020-02-02', '2020-02-03', '2020-01-07', '2020-01-08')`;
   await provider.close();
   await stopBoss();
   await closeDb();
@@ -72,7 +72,7 @@ test("explicit historical editions use source dates, retain selection and preser
   await sql`UPDATE publications SET visibility='withdrawn' WHERE article_id=${hidden}`;
   await sql`UPDATE publications SET selected=false WHERE article_id=${notSelected}`;
   const start = new Date("2020-02-01T00:00:00Z"), end = new Date("2020-02-02T00:00:00Z");
-  assert.equal((await candidates(start, end)).length, 0);
+  assert.equal((await candidates(start, end)).length, 1);
   const archive = await candidates(start, end, true);
   assert.deepEqual(archive.map((c) => c.itemId), [id]);
   assert.equal(archive[0]!.publishedAt, "2020-02-01T12:00:00.000Z");
@@ -91,7 +91,7 @@ test("explicit historical editions use source dates, retain selection and preser
   assert.equal(duplicatePublication!.selected, true);
   assert.equal(duplicatePublication!.visibility, "public");
   const [prior] = await sql`SELECT content FROM report_revisions WHERE report_id=${report!.id} AND revision=1`;
-  assert.equal(prior!.content.metrics.totalEvents, 0);
+  assert.equal(prior!.content.metrics.totalEvents, 2);
   const hits = provider.hits();
   await composeDaily("2020-02-03", "test empty historical backfill", { historical: true });
   assert.equal(provider.hits(), hits + 1);
@@ -125,46 +125,60 @@ async function selected(label: string, timelineAt: string, releasedAt: string): 
   return articleId;
 }
 
-test("reports assign delayed and boundary releases to the period readers first see them", async () => {
-  const onTime = await selected("on-time", "2020-01-01T23:58:00Z", "2020-01-01T23:59:00Z");
-  const delayed = await selected("delayed", "2020-01-01T23:59:00Z", "2020-01-02T00:02:00Z");
-  const atBoundary = await selected("at-boundary", "2020-01-01T23:59:00Z", "2020-01-02T00:00:00Z");
-  const groupedBefore = await analyzed("grouped-before", "2020-01-01T23:58:00Z");
-  await publishArticle(groupedBefore, { now: new Date("2020-01-01T23:58:00Z") });
-  await sql`UPDATE articles SET grouped_at = ${new Date("2020-01-01T23:59:00Z")} WHERE id = ${groupedBefore}`;
-  await publishArticle(groupedBefore, { now: new Date("2020-01-01T23:59:10Z") });
-  const groupedLate = await analyzed("grouped-late", "2020-01-01T23:58:00Z");
-  await publishArticle(groupedLate, { now: new Date("2020-01-01T23:58:00Z") }); // gated until 08:01
-  await sql`UPDATE articles SET grouped_at = ${new Date("2020-01-01T23:59:50Z")} WHERE id = ${groupedLate}`;
-  const boundary = new Date("2020-01-02T00:00:00Z"); // 08:00 Beijing
-  const previous = new Set((await candidates(new Date("2020-01-01T00:00:00Z"), boundary)).map((c) => c.itemId));
-
-  assert.equal(previous.has(onTime), true);
-  assert.equal(previous.has(groupedBefore), true);
-  for (const id of [delayed, atBoundary, groupedLate]) assert.equal(previous.has(id), false);
-
+test("daily source-date windows include 09:00 at the start and exclude 09:00 at the end", async () => {
+  const before = await selected("before-start", "2020-01-01T00:59:59Z", "2020-03-01T00:00:00Z");
+  const atStart = await selected("at-start", "2020-01-01T01:00:00Z", "2020-03-01T00:00:00Z");
+  const delayed = await selected("delayed", "2020-01-02T00:59:59Z", "2020-03-01T00:00:00Z");
+  const atEnd = await selected("at-end", "2020-01-02T01:00:00Z", "2020-03-01T00:00:00Z");
+  const gated = await selected("gated", "2020-01-01T03:00:00Z", "2020-03-01T00:00:00Z");
+  const undated = await selected("undated", "2020-01-01T04:00:00Z", "2020-03-01T00:00:00Z");
+  await sql`UPDATE publications SET visible_after='2100-01-01' WHERE article_id=${gated}`;
+  await sql`UPDATE publications SET published_at=NULL WHERE article_id=${undated}`;
+  await sql`UPDATE publications SET backfill=true WHERE article_id=${delayed}`;
   await composeDaily("2020-01-02");
-  await publishArticle(groupedLate, { now: new Date("2020-01-02T00:00:10Z") });
-  const [release] = await sql<{ visible_after: Date }[]>`SELECT visible_after FROM publications WHERE article_id = ${groupedLate}`;
-  assert.equal(release!.visible_after.toISOString(), "2020-01-02T00:00:10.000Z");
-  const next = new Set((await candidates(boundary, new Date("2020-01-03T00:00:00Z"))).map((c) => c.itemId));
-  assert.equal(next.has(onTime), false);
-  assert.equal(next.has(groupedBefore), false);
-  for (const id of [delayed, atBoundary, groupedLate]) assert.equal(next.has(id), true);
   await composeDaily("2020-01-03");
-  const reports = await sql<{ key: string; content: { sections: Array<{ items: Array<{ itemId: string }> }> } }[]>`
-    SELECT key, content FROM reports WHERE kind = 'daily' AND key IN ('2020-01-02', '2020-01-03')`;
-  const items = (key: string) => new Set(reports.find((r) => r.key === key)!.content.sections.flatMap((s) => s.items.map((i) => i.itemId)));
-  assert.equal(items("2020-01-02").has(onTime), true);
-  assert.equal(items("2020-01-02").has(groupedBefore), true);
-  assert.equal(items("2020-01-02").has(delayed), false);
-  assert.equal(items("2020-01-02").has(atBoundary), false);
-  assert.equal(items("2020-01-02").has(groupedLate), false);
-  assert.equal(items("2020-01-03").has(onTime), false);
-  assert.equal(items("2020-01-03").has(groupedBefore), false);
-  assert.equal(items("2020-01-03").has(delayed), true);
-  assert.equal(items("2020-01-03").has(atBoundary), true);
-  assert.equal(items("2020-01-03").has(groupedLate), true);
+  const reports = await sql`SELECT key,content,window_start,window_end FROM reports WHERE kind='daily' AND key IN ('2020-01-02','2020-01-03')`;
+  const row = reports.find(r=>r.key==='2020-01-02')!;
+  const ids = row.content.sections.flatMap((s:any)=>s.items.map((i:any)=>i.itemId));
+  assert.ok(ids.includes(atStart));
+  assert.ok(ids.includes(delayed));
+  for(const id of [before,atEnd,gated,undated]) assert.ok(!ids.includes(id));
+  assert.equal(row.window_start.toISOString(), '2020-01-01T01:00:00.000Z');
+  assert.equal(row.window_end.toISOString(), '2020-01-02T01:00:00.000Z');
+  assert.ok(reports.find(r=>r.key==='2020-01-03')!.content.sections.some((s:any)=>s.items.some((i:any)=>i.itemId===atEnd)));
+});
+
+test("late arrivals refresh their closed day, week and month once; unchanged inputs spend no calls", async () => {
+  await composeDaily('2020-01-07', '2020-01-08');
+  await composeWeekly('2020-W02');
+  await composeMonthly('2020-01');
+  await refreshReports(new Date('2020-02-01T00:00:00Z'));
+  const before = provider.hits();
+  assert.deepEqual((await refreshReports(new Date('2020-02-01T00:00:00Z'))).generated, []);
+  assert.equal(provider.hits(), before);
+  const id = await selected('late-arrival', '2020-01-06T03:00:00Z', '2020-03-01T00:00:00Z');
+  const results = await Promise.all([composeDaily('2020-01-07', '2020-01-08'),composeDaily('2020-01-07', '2020-01-08')]);
+  assert.equal(results.filter(r=>r.changed).length,1);
+  assert.equal(provider.hits(),before+1);
+  const refresh = await refreshReports(new Date('2020-02-01T00:00:00Z'));
+  assert.deepEqual(refresh.generated, ['weekly:2020-W02','monthly:2020-01']);
+  assert.equal(provider.hits(),before+3);
+  const [daily] = await sql`SELECT id,revision,content FROM reports WHERE kind='daily' AND key='2020-01-07'`;
+  assert.equal(daily!.revision,2);
+  assert.ok(daily!.content.sections.some((s:any)=>s.items.some((i:any)=>i.itemId===id)));
+  const [old] = await sql`SELECT content FROM report_revisions WHERE report_id=${daily!.id} AND revision=1`;
+  assert.equal(old!.content.metrics.totalEvents,0);
+  await sql`UPDATE publications SET visibility='withdrawn' WHERE article_id=${id}`;
+  assert.deepEqual((await refreshReports(new Date('2020-02-01T00:00:00Z'))).generated, ['daily:2020-01-07','weekly:2020-W02','monthly:2020-01']);
+  const [removed] = await sql`SELECT content FROM reports WHERE kind='daily' AND key='2020-01-07'`;
+  assert.equal(removed!.content.metrics.totalEvents,0);
+});
+
+test("catch-up does not publish today's daily before Beijing 09:00", async () => {
+  await catchUpReports(new Date('2020-01-08T00:59:59Z'),1);
+  assert.equal((await sql`SELECT 1 FROM reports WHERE kind='daily' AND key='2020-01-08'`).length,0);
+  await catchUpReports(new Date('2020-01-08T01:00:00Z'),1);
+  assert.equal((await sql`SELECT 1 FROM reports WHERE kind='daily' AND key='2020-01-08'`).length,1);
 });
 
 /** Observe an actual PostgreSQL lock wait before advancing the clock or releasing the transaction. */
@@ -177,7 +191,7 @@ async function waitForBlocked(blocker: number, operation: Promise<unknown>) {
 }
 
 for (const lock of ["article", "report snapshot"] as const) {
-  test(`a release waiting for the ${lock} lock uses the time after the cutoff`, async (t) => {
+  test(`a release waiting for the ${lock} lock retains source-date attribution after the cutoff`, async (t) => {
     const id = await analyzed(`waiting-${lock}`, "2020-01-01T23:58:00Z");
     await publishArticle(id, { now: new Date("2020-01-01T23:58:00Z") });
     await sql`UPDATE articles SET grouped_at = ${new Date("2020-01-01T23:59:00Z")} WHERE id = ${id}`;
@@ -207,8 +221,8 @@ for (const lock of ["article", "report snapshot"] as const) {
       assert.equal(published!.visible_after.toISOString(), "2020-01-02T00:00:10.000Z");
       assert.equal(published!.visible_at.toISOString(), published!.visible_after.toISOString());
       const boundary = new Date("2020-01-02T00:00:00Z");
-      assert.equal((await candidates(new Date("2020-01-01T00:00:00Z"), boundary)).some((c) => c.itemId === id), false);
-      assert.equal((await candidates(boundary, new Date("2020-01-03T00:00:00Z"))).some((c) => c.itemId === id), true);
+      assert.equal((await candidates(new Date("2020-01-01T00:00:00Z"), boundary)).some((c) => c.itemId === id), true);
+      assert.equal((await candidates(boundary, new Date("2020-01-03T00:00:00Z"))).some((c) => c.itemId === id), false);
     } finally {
       release.open();
       await Promise.allSettled([holding, publication]);

@@ -177,7 +177,7 @@ def snapshot(now):
         try: s.update(json.loads(r.stdout)); s['db_ok'] = True
         except ValueError: pass
     expected = {}
-    if now.hour >= 9: expected['daily'] = now.date().isoformat()
+    if now.hour >= 10: expected['daily'] = now.date().isoformat()
     if now.weekday() == 0 and now.hour >= 11:
         y, w, _ = (now.date() - dt.timedelta(days=7)).isocalendar()
         expected['weekly'] = '{}-W{:02d}'.format(y, w)

@@ -2,6 +2,7 @@
 // missed schedule points are caught up; regeneration creates a revision. The editors' prompts are in
 // the industry pack (industry/prompts/report-*.md), the sections follow its categories.
 import { z } from "zod";
+import { createHash } from "node:crypto";
 import { SITE } from "@aihot/industry/site";
 import { CATEGORIES } from "@aihot/industry/taxonomy";
 import { promptText, promptVersion } from "../editorial/prompts.ts";
@@ -12,7 +13,30 @@ import { chatJson } from "../providers/llm.ts";
 import { completeReceipt } from "../providers/receipts.ts";
 import { shutdownSignal } from "../jobs/queue.ts";
 
-export const REPORT_VERSION = promptVersion("report-daily-lead", "report-period");
+export const REPORT_VERSION = `${promptVersion("report-daily-lead", "report-period")}:source-date-09-v1`;
+
+function inputHash(input: unknown): string {
+  return createHash("sha256").update(JSON.stringify(input)).digest("hex");
+}
+
+// Serialize one edition across the scheduler and maintenance processes, without holding a
+// transaction open during a model request. A second caller rechecks the saved input hash.
+async function withEditionLock<T>(kind: string, key: string, run: () => Promise<T>): Promise<T> {
+  const connection = await sql.reserve();
+  try {
+    await connection`SELECT pg_advisory_lock(hashtextextended(${`report:${kind}:${key}`}, 0))`;
+    return await run();
+  } finally {
+    try { await connection`SELECT pg_advisory_unlock(hashtextextended(${`report:${kind}:${key}`}, 0))`; }
+    finally { connection.release(); }
+  }
+}
+
+async function unchanged(kind: string, key: string, hash: string): Promise<boolean> {
+  const [row] = await sql`SELECT 1 FROM reports WHERE kind=${kind} AND key=${key}
+                         AND content->'generator'->>'inputHash'=${hash}`;
+  return !!row;
+}
 
 const SECTION_OF: Record<string, string> = Object.fromEntries(CATEGORIES.map((c) => [c.key, c.section]));
 const SECTION_ORDER = [...new Set(CATEGORIES.map((c) => c.section))];
@@ -46,7 +70,7 @@ function roleOf(kind: string, firstParty: boolean): string {
   return "媒体";
 }
 
-export async function candidates(start: Date, end: Date, historical = false): Promise<Candidate[]> {
+export async function candidates(start: Date, end: Date, _historical = false): Promise<Candidate[]> {
   const rows = await sql.begin("isolation level read committed", async (tx) => {
     // Wait for in-flight releases and keep later ones outside this snapshot. The following SELECT
     // gets a fresh READ COMMITTED snapshot; model calls and report writes happen after the lock ends.
@@ -57,16 +81,13 @@ export async function candidates(start: Date, end: Date, historical = false): Pr
     }[]>`
       SELECT p.article_id AS id, p.title, p.summary, p.url, p.category, p.score, p.first_party, s.id AS source_id, s.name AS source_name,
              s.kind AS source_kind, f.public_id AS fact_public_id, st.public_id::text AS story_public_id,
-             CASE WHEN ${historical} THEN p.published_at ELSE p.timeline_at END AS at, p.backfill
+             p.published_at AS at, p.backfill
       FROM publications p JOIN sources s ON s.id = p.source_id
       LEFT JOIN facts f ON f.id = p.fact_id LEFT JOIN stories st ON st.id = f.story_id
-      -- Attribute each item by the later of arrival and release; either range can use its index.
+      -- Release gates availability only. Collection, release and backfill never change its issue.
       WHERE p.visibility = 'public' AND p.eligible AND p.selected
-        AND ((${historical} AND p.published_at >= ${start} AND p.published_at < ${end} AND p.visible_after <= now())
-        OR (NOT ${historical} AND NOT p.backfill AND (
-          (p.visible_after <= p.timeline_at AND p.timeline_at >= ${start} AND p.timeline_at < ${end})
-          OR (p.visible_after > p.timeline_at AND p.visible_after >= ${start} AND p.visible_after < ${end})
-        )))`;
+        AND p.published_at >= ${start} AND p.published_at < ${end} AND p.published_at <= now() AND p.visible_after <= now()
+      ORDER BY p.first_party DESC, p.score DESC NULLS LAST, p.published_at DESC, p.article_id`;
   });
   // One entry per fact: first-party first, then score.
   const byFact = new Map<string, Candidate>();
@@ -80,22 +101,7 @@ export async function candidates(start: Date, end: Date, historical = false): Pr
     const prev = byFact.get(key);
     if (!prev || Number(c.firstParty) - Number(prev.firstParty) > 0 || (c.firstParty === prev.firstParty && (c.score ?? 0) > (prev.score ?? 0))) byFact.set(key, c);
   }
-  return [...byFact.values()].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-}
-
-/** Facts and items already covered by recent editions are not repeated. */
-async function recentlyCovered(kind: "daily", before: string, days = 7): Promise<Set<string>> {
-  const rows = await sql<{ content: Record<string, any> }[]>`
-    SELECT content FROM reports WHERE kind = ${kind} AND key < ${before} AND key >= ${addDays(before, -days)}`;
-  const out = new Set<string>();
-  for (const r of rows) {
-    for (const s of r.content.sections ?? []) for (const it of s.items ?? []) {
-      if (it.itemId) out.add(`a:${it.itemId}`);
-      if (it.factId) out.add(it.factId);
-      if (it.clusterId) out.add(`c:${it.clusterId}`);
-    }
-  }
-  return out;
+  return [...byFact.values()].sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.publishedAt.localeCompare(a.publishedAt) || a.itemId.localeCompare(b.itemId));
 }
 
 const LeadSchema = z.object({
@@ -110,7 +116,7 @@ async function writeLead(kind: string, key: string, entries: ReportEntry[], mode
   const res = await chatJson({
     model, purpose: "report_lead", subject: `report:${kind}:${key}`, promptVersion: historical ? `${REPORT_VERSION}:historical-v1` : REPORT_VERSION,
     system: promptText("report-daily-lead"),
-    user: historical ? `这是 ${key} 的历史补刊，按原文发布日期归档，覆盖前一天北京时间08:00至本日08:00。导语说明这是历史补刊，不暗示实时发布。仅使用以下材料；若没有条目，标题写“本期暂无可核实的入选报道”，导语说明当前已接入来源和该时间窗口内未取得符合标准的报道，这不代表全行业没有新闻，highlights返回空数组。\n${list || "本期入选条目：0。"}` : list,
+    user: `本期：${key}，按原文发布时间归档，覆盖前一天北京时间09:00至本日09:00（含起点，不含终点）。仅使用本期材料，不把晚录入的旧报道描述为当天发布。${historical ? "这是历史补刊，导语不得暗示实时发布；没有条目时说明当前来源与窗口内暂无入选材料，这不代表全行业没有新闻，highlights返回空数组。" : ""}\n${list || "本期入选条目：0。"}`,
     schema: LeadSchema, temperature: 0.3, maxTokens: 800,
   });
   const highlights = res.data.highlights
@@ -136,18 +142,23 @@ async function saveReport(kind: "daily" | "weekly" | "monthly", key: string, sta
   });
 }
 
-/** Daily report for Beijing date D covers [D-1 08:00, D 08:00) Beijing time. */
-export async function composeDaily(date: string, reason = "scheduled", options: { historical?: boolean; duplicateItemIds?: string[] } = {}): Promise<{ key: string; entries: number }> {
+/** Daily report for Beijing date D covers source publication times [D-1 09:00, D 09:00). */
+export async function composeDaily(date: string, reason = "scheduled", options: { historical?: boolean; duplicateItemIds?: string[] } = {}) {
+  return withEditionLock("daily", date, () => composeDailyLocked(date, reason, options));
+}
+
+async function composeDailyLocked(date: string, reason: string, options: { historical?: boolean; duplicateItemIds?: string[] }) {
   if (options.duplicateItemIds?.length && !options.historical) throw new Error("Duplicate overrides are only supported for explicit historical editions");
-  const end = new Date(beijingMidnight(date).getTime() + 8 * 3600 * 1000);
+  const end = new Date(beijingMidnight(date).getTime() + 9 * 3600 * 1000);
   const start = new Date(end.getTime() - 86400000);
-  const covered = await recentlyCovered("daily", date);
   const all = await candidates(start, end, options.historical);
   // Historical imports have no event groups. An operator may omit confirmed duplicate coverage
   // from this edition without changing its publication, score or selected status.
-  const duplicates = new Set(options.duplicateItemIds ?? []);
+  const [existing] = await sql`SELECT content->'generator'->'duplicateItemIds' AS duplicates FROM reports WHERE kind='daily' AND key=${date}`;
+  const retained = Array.isArray(existing?.duplicates) ? existing.duplicates.filter((id: string) => all.some(c => c.itemId === id)) : [];
+  const duplicates = new Set<string>(options.duplicateItemIds ?? retained);
   if ([...duplicates].some((id) => !all.some((c) => c.itemId === id))) throw new Error("A duplicate override is not a candidate of this historical edition");
-  const fresh = all.filter((c) => !duplicates.has(c.itemId) && !covered.has(c.factKey) && !covered.has(`a:${c.itemId}`));
+  const fresh = all.filter((c) => !duplicates.has(c.itemId));
   const perSection = new Map<string, Candidate[]>();
   const flashes: Array<{ itemId: string; title: string; sourceName: string; sourceUrl: string; publishedAt: string }> = [];
   for (const c of fresh) {
@@ -163,6 +174,8 @@ export async function composeDaily(date: string, reason = "scheduled", options: 
   }));
   const ordered = sections.flatMap((s) => s.items).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   const model = await modelFor("report");
+  const hash = inputHash({ version: REPORT_VERSION, model, start, end, sections, flashes, historical: !!options.historical, duplicates: [...duplicates] });
+  if (await unchanged("daily", date, hash)) return { key: date, entries: ordered.length, changed: false };
   const lead = ordered.length || options.historical ? await writeLead("daily", date, ordered, model, options.historical) : null;
   const content = {
     date,
@@ -178,12 +191,12 @@ export async function composeDaily(date: string, reason = "scheduled", options: 
     },
     windowStart: start.toISOString(),
     windowEnd: end.toISOString(),
-    generator: { version: REPORT_VERSION, model, repeatsSuppressed: all.length - fresh.length,
-      ...(options.historical ? { mode: "historical", attribution: "source-published-at", duplicateItemIds: [...duplicates] } : {}) },
+    generator: { version: REPORT_VERSION, model, inputHash: hash, attribution: "source-published-at", repeatsSuppressed: all.length - fresh.length,
+      ...(duplicates.size ? { duplicateItemIds: [...duplicates] } : {}), ...(options.historical ? { mode: "historical" } : {}) },
   };
   await saveReport("daily", date, start, end, content, reason, model);
   if (lead) await completeReceipt(sql, lead.receiptId);
-  return { key: date, entries: ordered.length };
+  return { key: date, entries: ordered.length, changed: true };
 }
 
 export const PeriodSchema = z.object({
@@ -202,18 +215,17 @@ export function periodPrompt(kind: "weekly" | "monthly", startDate: string, endD
   const list = top.map((e, i) => `${i + 1}. [${SECTION_OF[e.category ?? ""] ?? DEFAULT_SECTION}] ${e.title}｜${e.summary.slice(0, 140)}`).join("\n");
   return {
     system: promptText("report-period", { kindName: kind === "weekly" ? "周报" : "月报", overviewLength: kind === "weekly" ? "150–300" : "200–400" }),
-    user: `本期：${startDate} 至 ${endDateInclusive}\n${list}`,
+    user: `本期：北京时间 ${startDate} 00:00 至 ${addDays(endDateInclusive, 1)} 00:00（含起点，不含终点）。按原文发布时间归档，晚录入不改变归属；仅使用以下材料，不把采集日期描述为原文发布日期。\n${list}`,
   };
 }
 
 export interface PeriodOptions { historical?: boolean; asOf?: Date }
 
 async function composePeriod(kind: "weekly" | "monthly", key: string, startDate: string, endDateInclusive: string, reason: string, options: PeriodOptions = {}) {
-  // A later scheduled revision must retain the source-date attribution of an explicitly repaired issue.
-  if (!options.historical && !options.asOf) {
-    const [existing] = await sql`SELECT content->'generator'->>'mode' AS mode FROM reports WHERE kind=${kind} AND key=${key}`;
-    if (existing?.mode === "historical") options = { ...options, historical: true };
-  }
+  return withEditionLock(kind, key, () => composePeriodLocked(kind, key, startDate, endDateInclusive, reason, options));
+}
+
+async function composePeriodLocked(kind: "weekly" | "monthly", key: string, startDate: string, endDateInclusive: string, reason: string, options: PeriodOptions) {
   const start = beijingMidnight(startDate);
   let end = beijingMidnight(addDays(endDateInclusive, 1));
   if (options.asOf) {
@@ -228,6 +240,8 @@ async function composePeriod(kind: "weekly" | "monthly", key: string, startDate:
   let overview = "";
   let receiptId: number | null = null;
   const model = await modelFor("report");
+  const hash = inputHash({ version: REPORT_VERSION, model, start, end, top, selectedCount: all.length, dailyCount, historical: !!options.historical });
+  if (await unchanged(kind, key, hash)) return { key, entries: top.length, changed: false };
   if (top.length) {
     const prompt = periodPrompt(kind, startDate, endDateInclusive, top);
     const res = await chatJson({
@@ -255,11 +269,12 @@ async function composePeriod(kind: "weekly" | "monthly", key: string, startDate:
     themes,
     storyOrder: top.map((e) => e.itemId),
     metrics: { totalStories: themes.reduce((n, t) => n + t.storyRefs.length, 0), selectedCount: all.length, reportsCovered: Number(dailyCount) },
-    generator: { version: REPORT_VERSION, model, ...(options.historical ? { mode: "historical", attribution: "source-published-at", asOf: end.toISOString() } : {}) },
+    generator: { version: REPORT_VERSION, model, inputHash: hash, attribution: "source-published-at",
+      ...(options.historical ? { mode: "historical", asOf: end.toISOString() } : {}) },
   };
   await saveReport(kind, key, start, end, content, reason, model);
   if (receiptId) await completeReceipt(sql, receiptId);
-  return { key, entries: top.length };
+  return { key, entries: top.length, changed: true };
 }
 
 export async function composeWeekly(label: string, reason = "scheduled", options: PeriodOptions = {}) {
@@ -276,6 +291,26 @@ export async function composeMonthly(label: string, reason = "scheduled", option
   return composePeriod("monthly", label, start, addDays(next, -1), reason, options);
 }
 
+/** Recheck closed editions for late arrivals, corrections and withdrawals. Unchanged inputs are free. */
+export async function refreshReports(now = new Date()): Promise<{ generated: string[] }> {
+  const generated: string[] = [];
+  const today = beijingDate(now);
+  const latestDaily = now >= new Date(+beijingMidnight(today) + 9 * 3600000) ? today : addDays(today, -1);
+  const existing = await sql<{ kind: "daily" | "weekly" | "monthly"; key: string }[]>`
+    SELECT kind, key FROM reports WHERE window_end <= ${now}
+    ORDER BY CASE kind WHEN 'daily' THEN 0 WHEN 'weekly' THEN 1 ELSE 2 END, key`;
+  for (const r of existing) {
+    if (shutdownSignal.signal.aborted) break;
+    // An old staged edition may have an as-of window even though its calendar period is still open.
+    if ((r.kind === "daily" && r.key > latestDaily) || (r.kind === "weekly" && r.key >= isoWeekLabel(today))
+      || (r.kind === "monthly" && r.key >= today.slice(0, 7))) continue;
+    const result = r.kind === "daily" ? await composeDaily(r.key, "source-date refresh")
+      : r.kind === "weekly" ? await composeWeekly(r.key, "source-date refresh") : await composeMonthly(r.key, "source-date refresh");
+    if (result.changed) generated.push(`${r.kind}:${r.key}`);
+  }
+  return { generated };
+}
+
 /**
  * Catch-up: generates any missing daily report for the last `days` days (never the future and never
  * before the first report in the database), the last complete week and the last complete month.
@@ -285,7 +320,7 @@ export async function catchUpReports(now = new Date(), days = 7): Promise<{ gene
   const today = beijingDate(now);
   const bjHour = Number(new Date(now.getTime() + 8 * 3600000).toISOString().slice(11, 13));
   const [first] = await sql<{ key: string | null }[]>`SELECT min(key) AS key FROM reports WHERE kind = 'daily'`;
-  const latestDue = bjHour >= 8 ? today : addDays(today, -1);
+  const latestDue = bjHour >= 9 ? today : addDays(today, -1);
   for (let i = days - 1; i >= 0; i--) {
     if (shutdownSignal.signal.aborted) return { generated }; // the next hourly run continues
     const d = addDays(latestDue, -i);
@@ -318,5 +353,7 @@ export async function catchUpReports(now = new Date(), days = 7): Promise<{ gene
       generated.push(`monthly:${prevMonth}`);
     }
   }
+  const refreshed = await refreshReports(now);
+  generated.push(...refreshed.generated);
   return { generated };
 }
