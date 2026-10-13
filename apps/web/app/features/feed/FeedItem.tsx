@@ -8,10 +8,8 @@ import { CATEGORY_LABELS } from "@aihot/contracts/taxonomy";
 import { SelectedBadge } from "../../components/ui/Badge";
 import { ScoreLabel } from "../../components/ui/Score";
 import { MediaThumbs, SourceLine, StarButton } from "./parts";
-import { GroupDevelopments, GroupSources, LatestDevelopment } from "./ReadingGroup";
+import { GroupHistory, GroupSources } from "./ReadingGroup";
 import { QuotedLine } from "../item/QuotedPost";
-import { articleTime } from "../../lib/article-time";
-import { fullDateTime } from "../../lib/format";
 
 export interface FeedItemProps {
   item: FeedItemSummary;
@@ -26,10 +24,11 @@ export interface FeedItemProps {
 export const FeedItem = memo(function FeedItem({ item, group, filters, read = false, onOpen, showTags = false }: FeedItemProps) {
   const isX = item.channel === "x" && !!item.x;
   const open = () => onOpen?.(item.id);
-  const showSources = !!group && (group.additionalSourceCount > 0 || (group.developmentCount <= 1 && group.reportCount > 1));
-  const showDevelopments = !!group?.story && group.developmentCount > 1;
+  const showSources = !!group && (group.nonSelectedReportCount !== undefined ? group.nonSelectedReportCount > 0
+    : group.additionalSourceCount > 0 || (group.developmentCount <= 1 && group.reportCount > 1));
+  const showHistory = (group?.selectedReportCount ?? 0) > 1;
+  const showStory = !!group?.story && group.developmentCount > 1;
   const tags = showTags ? item.tags.slice(0, 3) : [];
-  const time = articleTime(item);
 
   return (
     <article className="relative min-w-0 lg:card lg:card-hover lg:px-[18px] lg:pb-[14px] lg:pt-[15px]" data-item-id={item.id}>
@@ -52,11 +51,6 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
           </span>
         </span>
       </header>
-
-      <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[11.5px] leading-5 text-ink-4 lg:text-[12px]" data-article-time>
-        <span>{time.label}</span>
-        <time dateTime={time.at} className="mono whitespace-nowrap">{fullDateTime(time.at)}</time>
-      </div>
 
       {isX ? (
         <p className={`mt-2 whitespace-pre-line text-[15px] leading-[1.75] line-clamp-5 lg:line-clamp-4 ${read ? "text-ink-4" : "text-ink"}`}>
@@ -93,11 +87,13 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
         </div>
       )}
 
-      {group && <LatestDevelopment group={group} />}
-      {(showSources || showDevelopments) && (
-        <div className="mt-2 flex flex-wrap items-start gap-x-4 gap-y-1">
-          {showSources && <GroupSources group={group!} filters={filters} parentId={item.id} />}
-          {showDevelopments && <GroupDevelopments group={{ ...group!, story: group!.story! }} filters={filters} parentId={item.id} />}
+      {(showHistory || showSources || showStory) && (
+        <div className="relative z-10 mt-2 space-y-1">
+          {showHistory && <GroupHistory group={group!} filters={filters} parentId={item.id} />}
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
+            {showSources && <GroupSources group={group!} filters={filters} parentId={item.id} />}
+            {showStory && <Link to={`/story/${group!.story!.publicId}`} className="text-[12.5px] text-ink-4 hover:text-accent">查看完整事件</Link>}
+          </div>
         </div>
       )}
 

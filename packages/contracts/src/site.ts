@@ -65,6 +65,8 @@ export interface ItemSummary {
 
 /** The fields rendered by a site feed card; full original text lives in the item detail. */
 export interface FeedItemSummary extends Pick<ItemSummary, "id" | "title" | "summary" | "reason" | "publishedAt" | "timelineAt" | "category" | "tags" | "score" | "selected" | "channel"> {
+  /** Additive for older clients; collection fallback when publishedAt is absent. */
+  discoveredAt?: string;
   source: Pick<SourceRef, "name">;
   x: (Pick<XPostView, "authorName" | "handle" | "avatarUrl" | "avatarSrcSet" | "media"> & {
     quoted: Omit<NonNullable<XPostView["quoted"]>, "url"> | null;
@@ -78,6 +80,10 @@ export interface GroupInfo {
   additionalSourceCount: number;
   /** Distinct public reports across the group's facts. */
   reportCount: number;
+  /** Visible selected articles in the whole reading group under the current filters. */
+  selectedReportCount?: number;
+  /** Ordinary public reports of the main card's fact, available through the other-sources entry. */
+  nonSelectedReportCount?: number;
   /** Facts of the group (the card's own included) with at least one selected item under the current filters. */
   developmentCount: number;
   /** The newest development when it is not the card's own fact: why the card sits where it does. */
@@ -168,6 +174,8 @@ export interface GroupReport {
   summary: string | null;
   source: SourceRef;
   timelineAt: string;
+  publishedAt?: string | null;
+  discoveredAt?: string;
   originalUrl: string;
   selected: boolean;
 }

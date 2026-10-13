@@ -21,6 +21,7 @@ interface ListState {
   dayCounts: Record<string, number>;
   collapsed: string[];
   batches: number;
+  timeOrder: "publication-v1";
 }
 
 function filterQuery(f: TimelineFilters, extra: Record<string, string | number | null | undefined> = {}) {
@@ -34,13 +35,13 @@ function filterQuery(f: TimelineFilters, extra: Record<string, string | number |
 }
 
 function fromResponse(r: TimelineResponse): ListState {
-  return { cards: r.cards, nextCursor: r.nextCursor, dayCounts: r.dayCounts, collapsed: [], batches: 1 };
+  return { cards: r.cards, nextCursor: r.nextCursor, dayCounts: r.dayCounts, collapsed: [], batches: 1, timeOrder: "publication-v1" };
 }
 
 const WEEKDAY_SHORT = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 /** Sticky day header: a quiet row on desktop, a grey full-width bar on phones. */
-export function DayHeader({ day, today, count, collapsed, onToggle, timeLabel = "事件时间" }: { day: string; today: string; count: number | null; collapsed?: boolean; onToggle?: () => void; timeLabel?: string }) {
+export function DayHeader({ day, today, count, collapsed, onToggle, timeLabel = "原文发布" }: { day: string; today: string; count: number | null; collapsed?: boolean; onToggle?: () => void; timeLabel?: string }) {
   const [, m, d] = day.split("-").map(Number) as [number, number, number];
   const date = `${m}月${d}日`;
   const weekday = beijingWeekday(day);
@@ -91,7 +92,7 @@ export function DayHeader({ day, today, count, collapsed, onToggle, timeLabel = 
  * One dated slot: the time, the rail (desktop) and the item. As on the original timeline, the rail is a
  * 1px line from this node's centre to the next one's, so the day reads as one continuous thread.
  */
-export function TimelineSlot({ at, children, fresh = false, delay = 0, dataKey, timeLabel = "事件时间" }: { at: string; children: React.ReactNode; fresh?: boolean; delay?: number; dataKey?: string; timeLabel?: string }) {
+export function TimelineSlot({ at, children, fresh = false, delay = 0, dataKey, timeLabel = "原文发布", collected = false }: { at: string; children: React.ReactNode; fresh?: boolean; delay?: number; dataKey?: string; timeLabel?: string; collected?: boolean }) {
   return (
     <li
       data-card-key={dataKey}
@@ -100,6 +101,7 @@ export function TimelineSlot({ at, children, fresh = false, delay = 0, dataKey, 
     >
       <time dateTime={at} aria-label={`${timeLabel}：${fullDateTime(at)}`} title={`${timeLabel}：${fullDateTime(at)}`} className="mono pt-[2px] text-[13px] leading-[18px] text-ink-4 lg:pt-[17px] lg:text-[12.5px] lg:font-semibold lg:leading-6 lg:text-ink-3">
         {beijingTime(at)}
+        {collected && <span className="mt-0.5 block text-[10.5px] font-normal leading-4 text-ink-4">收录</span>}
       </time>
       <span aria-hidden="true" className="relative hidden lg:block">
         <span className="absolute -bottom-[41px] left-[10.5px] top-[29px] w-px bg-line-strong group-last/slot:hidden" />
@@ -121,7 +123,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
   const [state, setState] = useState<ListState>(() => {
     if (isHydrated()) {
       const snap = readSnapshot<ListState>(historyKey);
-      if (snap && snap.data.cards.length > 0) return snap.data;
+      if (snap && snap.data.timeOrder === "publication-v1" && snap.data.cards.length > 0) return snap.data;
     }
     return fromResponse(initial);
   });
@@ -146,7 +148,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
       pageRequest.current = null;
       setLoadingMore(false);
       const snap = readSnapshot<ListState>(historyKey);
-      if (snap && snap.data.cards.length > 0) {
+      if (snap && snap.data.timeOrder === "publication-v1" && snap.data.cards.length > 0) {
         setState(snap.data);
         restoreAnchor(snap.anchor, snap.scrollY);
       } else {
@@ -163,13 +165,13 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
       markHydrated();
       // A full load keeps the server's fresh list when the reader reloaded; after a back/forward
       // that reloaded the document, it restores the saved list and position.
-      if (snap && snap.data.cards.length > 0 && !isReload()) {
+      if (snap && snap.data.timeOrder === "publication-v1" && snap.data.cards.length > 0 && !isReload()) {
         setState(snap.data);
         requestAnimationFrame(() => restoreAnchor(snap.anchor, snap.scrollY));
       }
       return;
     }
-    if (snap && snap.data.cards.length > 0) restoreAnchor(snap.anchor, snap.scrollY);
+    if (snap && snap.data.timeOrder === "publication-v1" && snap.data.cards.length > 0) restoreAnchor(snap.anchor, snap.scrollY);
   }, [historyKey]);
 
   // Save the snapshot whenever we leave this history entry.
@@ -272,7 +274,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
   let order = 0;
   return (
     <div className="relative">
-      {days.length > 0 && <p className="mb-2 mt-3 text-[12px] leading-5 text-ink-4 lg:mt-0">同一事件合并展示，时间线按事件时间排列。</p>}
+      {days.length > 0 && <p className="mb-2 mt-3 text-[12px] leading-5 text-ink-4 lg:mt-0">按原文发布时间排列，同一事件展示最新精选。</p>}
       {days.length === 0 && (
         <div className="lg:card">
           <EmptyState title="这个筛选下还没有精选内容">换个类别看看，或者去全部动态里找找。</EmptyState>
@@ -291,7 +293,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
                     const fresh = freshKeys.has(c.key);
                     const delay = fresh ? Math.min(order++, 10) * 40 : 0;
                     return (
-                      <TimelineSlot key={c.key} dataKey={c.key} at={c.anchorAt} fresh={fresh} delay={delay}>
+                      <TimelineSlot key={c.key} dataKey={c.key} at={c.anchorAt} fresh={fresh} delay={delay} timeLabel={c.item.publishedAt ? "原文发布" : "本站收录"} collected={!c.item.publishedAt}>
                         <FeedItem item={c.item} group={c.group} filters={filters} read={readSet.has(c.item.id)} onOpen={markRead} />
                       </TimelineSlot>
                     );

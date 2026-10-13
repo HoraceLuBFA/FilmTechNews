@@ -6,7 +6,7 @@ import { sql } from "../db.ts";
 import { decodeCursor, encodeCursor, InvalidCursorError, queryBinding } from "../lib/cursor.ts";
 import { shortHash } from "../lib/ids.ts";
 import { proxiedImage } from "../media/imgproxy.ts";
-import { ITEM_COLUMNS, ITEM_FROM, categoryCondition, channelCondition, selectedCondition, tagCondition, toItemSummary, topicCondition, type ItemRow } from "./items.ts";
+import { ITEM_COLUMNS, ITEM_FROM, categoryCondition, channelCondition, publicationTime, selectedCondition, tagCondition, toItemSummary, topicCondition, type ItemRow } from "./items.ts";
 import { pickRepresentative } from "./timeline.ts";
 
 export interface GroupReportsQuery {
@@ -18,6 +18,9 @@ export interface GroupReportsQuery {
   cursor: string | null;
   take: number;
   revision: string | null;
+  view?: "all" | "selected";
+  scope?: "fact" | "story";
+  exclude?: string | null;
 }
 
 export type GroupReportsResult =
@@ -26,24 +29,29 @@ export type GroupReportsResult =
   | { kind: "changed" };
 
 export async function loadGroupReports(q: GroupReportsQuery, now = new Date()): Promise<GroupReportsResult> {
-  const [fact] = await sql<{ id: number }[]>`SELECT id FROM facts WHERE public_id = ${q.factPublicId}`;
+  const [fact] = await sql<{ id: number; story_id: number | null }[]>`SELECT id, story_id FROM facts WHERE public_id = ${q.factPublicId}`;
   if (!fact) return { kind: "not_found" };
   const filters = sql`${channelCondition(q.channel)} ${categoryCondition(q.category)} ${tagCondition(q.tag)} ${topicCondition(q.topicTags)}`;
+  const membership = q.scope === "story"
+    ? fact.story_id !== null ? sql`p.story_id = ${fact.story_id}` : sql`p.story_id IS NULL AND p.fact_id = ${fact.id}`
+    : sql`p.article_id IN (SELECT article_id FROM fact_articles WHERE fact_id = ${fact.id})`;
   const members = await sql<{
-    id: string; title: string; summary: string | null; timeline_at: Date; url: string; selected: boolean;
+    id: string; title: string; summary: string | null; timeline_at: Date; published_at: Date | null; discovered_at: Date; url: string; selected: boolean;
     source_id: string; source_name: string; source_kind: string; first_party: boolean; icon_url: string | null;
   }[]>`
-    SELECT p.article_id AS id, p.title, p.summary, p.timeline_at, p.url, p.selected,
+    SELECT p.article_id AS id, p.title, p.summary, p.timeline_at, p.published_at, p.discovered_at, p.url, p.selected,
            s.id AS source_id, s.name AS source_name, s.kind AS source_kind, p.first_party, s.icon_url
     FROM publications p JOIN sources s ON s.id = p.source_id
-    WHERE p.article_id IN (SELECT article_id FROM fact_articles WHERE fact_id = ${fact.id}) AND p.visibility = 'public' AND p.eligible
-      AND (NOT p.selected OR p.visible_after <= ${now}) ${filters}
-    ORDER BY p.timeline_at DESC, p.article_id ASC`;
+    WHERE ${membership}
+      AND p.visibility = 'public' AND p.eligible AND (NOT p.selected OR p.visible_after <= ${now}) ${filters}
+      ${q.view === "selected" ? sql`AND p.selected` : sql``} ${q.exclude ? sql`AND p.article_id <> ${q.exclude}` : sql``}
+    ORDER BY ${publicationTime} DESC, p.article_id COLLATE "C" DESC`;
   if (members.length === 0) return { kind: "not_found" };
 
   // The revision covers the actual member set; a cursor from another revision means "reload".
-  const revision = shortHash(members.map((m) => m.id).join(","), 10);
-  const binding = queryBinding({ f: q.factPublicId, c: q.channel, k: q.category, t: q.tag, p: q.topicTags });
+  const revision = shortHash(members.map((m) => `${m.id}:${(m.published_at ?? m.discovered_at).toISOString()}`).join(","), 10);
+  const binding = queryBinding({ f: q.factPublicId, c: q.channel, k: q.category, t: q.tag, p: q.topicTags,
+    v: q.view ?? "all", s: q.scope ?? "fact", x: q.exclude ?? null });
   let offset = 0;
   if (q.cursor) {
     const c = decodeCursor<{ o: number; r: string; b: string }>("gr1", q.cursor);
@@ -66,6 +74,8 @@ export async function loadGroupReports(q: GroupReportsQuery, now = new Date()): 
         summary: m.summary,
         source: { id: m.source_id, name: m.source_name, kind: m.source_kind as never, firstParty: m.first_party, iconUrl: proxiedImage(m.icon_url, "avatar") },
         timelineAt: m.timeline_at.toISOString(),
+        publishedAt: m.published_at?.toISOString() ?? null,
+        discoveredAt: m.discovered_at.toISOString(),
         originalUrl: m.url,
         selected: m.selected,
       })),

@@ -177,7 +177,12 @@ export function registerSite(app: FastifyInstance) {
     const q = looseQuery(req);
     const filters = await parseFilters(q);
     const take = Math.min(Math.max(Number(q.take) || 20, 1), 40);
-    const data = await loadGroupReports({ factPublicId: (req.params as { factId: string }).factId, ...filters, cursor: q.cursor || null, take, revision: q.revision || null });
+    const view = q.view || "all";
+    const scope = q.scope || "fact";
+    if (view !== "all" && view !== "selected") throw new BadRequest("invalid group view");
+    if (scope !== "fact" && scope !== "story") throw new BadRequest("invalid group scope");
+    const data = await loadGroupReports({ factPublicId: (req.params as { factId: string }).factId, ...filters,
+      cursor: q.cursor || null, take, revision: q.revision || null, view, scope, exclude: q.exclude || null });
     if (data.kind === "not_found") return sendProblem(req, reply, { status: 404, code: "not_found", detail: "reading group unavailable" });
     if (data.kind === "changed") return sendProblem(req, reply, { status: 409, code: "group_changed", detail: "reading group changed; reload it" });
     reply.header("Cache-Control", "no-store");

@@ -12,7 +12,7 @@ test("source publication time remains the same when event and collection times d
 test("unknown publication dates are explicitly labelled as collection times in feeds and details", () => {
   const discoveredAt = "2026-10-12T16:04:24.645Z";
   const feed = articleTime({ publishedAt: null, timelineAt: discoveredAt });
-  const detail = articleTime({ publishedAt: null, timelineAt: discoveredAt, discoveredAt });
+  const detail = articleTime({ publishedAt: null, timelineAt: "2025-12-31T16:30:00.000Z", discoveredAt });
   assert.deepEqual(feed, { at: discoveredAt, label: "本站收录" });
   assert.deepEqual(detail, feed);
 });

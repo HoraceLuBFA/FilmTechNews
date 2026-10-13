@@ -8,6 +8,7 @@ import { beijingDate } from "../../lib/format";
 import { markRead, useReadSet } from "../../lib/local-state";
 import { DayHeader, TimelineSlot } from "./Timeline";
 import { FeedItem } from "./FeedItem";
+import { articleTime } from "../../lib/article-time";
 
 export function DayList({ items, todayCount = null, showTags = true, animate = false, timeOrdered = true }: { items: FeedItemSummary[]; todayCount?: number | null; showTags?: boolean; animate?: boolean; timeOrdered?: boolean }) {
   const readSet = useReadSet();
@@ -15,7 +16,7 @@ export function DayList({ items, todayCount = null, showTags = true, animate = f
   const days = useMemo(() => {
     const out: Array<{ day: string; items: FeedItemSummary[] }> = [];
     for (const it of items) {
-      const d = beijingDate(it.timelineAt);
+      const d = beijingDate(articleTime(it).at);
       const last = out[out.length - 1];
       if (last && last.day === d) last.items.push(it);
       else out.push({ day: d, items: [it] });
@@ -25,13 +26,13 @@ export function DayList({ items, todayCount = null, showTags = true, animate = f
   let order = 0;
   return (
     <div>
-      {days.length > 0 && <p className="mb-2 mt-3 text-[12px] leading-5 text-ink-4 lg:mt-0">{timeOrdered ? "按本站收录时间排列，历史补录保留原文日期。" : "时间线标注本站收录日期，历史补录保留原文日期。"}</p>}
+      {days.length > 0 && <p className="mb-2 mt-3 text-[12px] leading-5 text-ink-4 lg:mt-0">{timeOrdered ? "按原文发布时间排列。" : "按相关性排列，时间轴显示原文发布时间。"}</p>}
       {days.map(({ day, items: list }) => (
         <section key={day} aria-label={day}>
-          <DayHeader day={day} today={today} count={day === today ? todayCount : null} timeLabel="收录 / 归档" />
+          <DayHeader day={day} today={today} count={day === today ? todayCount : null} />
           <ol className="lg:pt-1">
             {list.map((it) => (
-              <TimelineSlot key={it.id} at={it.timelineAt} fresh={animate} delay={animate ? Math.min(order++, 12) * 25 : 0} timeLabel="收录 / 归档时间">
+              <TimelineSlot key={it.id} at={articleTime(it).at} fresh={animate} delay={animate ? Math.min(order++, 12) * 25 : 0} timeLabel={articleTime(it).label} collected={!it.publishedAt}>
                 <FeedItem item={it} read={readSet.has(it.id)} onOpen={markRead} showTags={showTags} />
               </TimelineSlot>
             ))}

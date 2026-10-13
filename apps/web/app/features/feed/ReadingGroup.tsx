@@ -8,12 +8,14 @@ import { IconArrowUpRight, IconChevronDown } from "../../components/icons";
 import { monthDayTime, shortSourceName } from "../../lib/format";
 import { isReload } from "./restore";
 import { sessionCache } from "./session-cache";
+import { articleTime } from "../../lib/article-time";
 
 function filterParams(filters: TimelineFilters | undefined, cursor: string | null) {
   const sp = new URLSearchParams();
   if (filters?.channel && filters.channel !== "all") sp.set("channel", filters.channel);
   if (filters?.category) sp.set("category", filters.category);
   if (filters?.tag) sp.set("tag", filters.tag);
+  if (filters?.topic) sp.set("topic", filters.topic);
   if (cursor) sp.set("cursor", cursor);
   return sp;
 }
@@ -92,7 +94,7 @@ function usePaged<T>(url: (cursor: string | null) => string, pick: (body: Record
     try {
       let res = await fetch(url(cursor), { signal: controller.signal });
       // An expired cursor gets one fresh first page, never an unbounded retry loop.
-      if (res.status === 409 && cursor) {
+      if ((res.status === 409 || res.status === 400) && cursor) {
         cursor = null;
         res = await fetch(url(null), { signal: controller.signal });
       }
@@ -143,6 +145,48 @@ function LoadState({ loading, error, next, onMore, onRetry, empty }: { loading: 
   if (error) return <button type="button" onClick={onRetry} className="py-1 text-[12.5px] text-hot">暂时无法加载，点此重试</button>;
   if (next && !loading) return <button type="button" onClick={onMore} className="py-1 text-[12.5px] text-accent hover:underline">加载更多</button>;
   return null;
+}
+
+/** All earlier selected articles in this reading group, including different facts of its story. */
+export function GroupHistory({ group, filters, parentId }: { group: GroupInfo; filters?: TimelineFilters; parentId: string }) {
+  const { open, setOpen, state, load } = useGroupState<GroupReport>(
+    `history|${group.factId}|${parentId}`,
+    (cursor) => {
+      const sp = filterParams(filters, cursor);
+      sp.set("view", "selected");
+      sp.set("scope", "story");
+      sp.set("exclude", parentId);
+      return `/api/site/groups/${encodeURIComponent(group.factId)}/reports?${sp}`;
+    },
+    (b) => b.reports as GroupReport[],
+  );
+  return (
+    <div data-group-history>
+      <Toggle open={open} onToggle={() => {
+        setOpen(!open);
+        if (!open && !state.loaded && !state.loading) void load(null);
+      }}>此前 {(group.selectedReportCount ?? 1) - 1} 篇精选</Toggle>
+      <Panel open={open}>
+        <ol className="divide-y divide-line-soft">
+          {state.items.map((r) => {
+            const time = articleTime({ ...r, publishedAt: r.publishedAt ?? null });
+            return (
+              <li key={r.id} className="py-2" data-history-item={r.id}>
+                <Link to={`/items/${r.id}`} className="block text-[13px] leading-relaxed text-ink-2 hover:text-accent">{r.title}</Link>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11.5px] text-ink-4">
+                  <time dateTime={time.at} title={time.label} className="num">{monthDayTime(time.at)}</time>
+                  {!r.publishedAt && <span>收录</span>}
+                  <span>· {shortSourceName(r.source.name)}{r.source.firstParty ? " · 一手" : ""}</span>
+                  <a href={r.originalUrl} target="_blank" rel="noopener noreferrer" aria-label="打开原文" className="ml-auto shrink-0 hover:text-accent"><IconArrowUpRight size={13} /></a>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+        <LoadState loading={state.loading} error={state.error} next={state.next} empty={state.items.length === 0} onMore={() => load(state.next)} onRetry={() => load(null)} />
+      </Panel>
+    </div>
+  );
 }
 
 /** "另有 N 家信源报道": other reports of the fact the card stands for. */
@@ -212,7 +256,7 @@ export function GroupDevelopments({ group, filters, parentId }: { group: GroupIn
                 {d.title}
               </Link>
               <div className="mt-0.5 text-[11.5px] text-ink-4">
-                {shortSourceName(d.representative.source.name)} · <span className="num">{monthDayTime(d.representative.timelineAt)}</span>
+                {shortSourceName(d.representative.source.name)} · <span className="num">{monthDayTime(articleTime(d.representative).at)}</span>
                 {d.reportCount > 1 ? ` · ${d.reportCount} 篇报道` : ""}
               </div>
             </li>
