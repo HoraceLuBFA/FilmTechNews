@@ -51,9 +51,15 @@ async function capture(ids: string[], tx: Tx) {
   return entries.map(e => e.id);
 }
 
-export async function openReadingArticle(target: string) {
+export async function openReadingArticle(target: string, revision?: number) {
   const urlId = target.match(/\/items\/([\w-]+)(?:[/?#]|$)/)?.[1];
   return sql.begin(async tx => {
+    if (revision !== undefined) {
+      const [s] = await tx<{id:string}[]>`SELECT rs.id FROM reading_samples rs JOIN articles a ON a.id=rs.article_id
+        WHERE rs.article_revision=${revision} AND (a.id=${urlId ?? target} OR a.url=${target}) LIMIT 1`;
+      if (!s) throw missing();
+      return {sampleId:s.id};
+    }
     const rows = await tx<{ id: string }[]>`SELECT a.id ${candidateFrom} AND (a.id=${urlId ?? target} OR a.url=${target}) LIMIT 1`;
     if (!rows[0]) throw missing();
     const ids = await capture([rows[0].id], tx);

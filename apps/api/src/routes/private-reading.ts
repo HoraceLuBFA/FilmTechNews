@@ -30,8 +30,8 @@ export function registerPrivateReading(app: FastifyInstance) {
     return {queues,categories:CATEGORIES,batches};
   }));
   app.patch("/reading/open",{bodyLimit:4096},handle(async req => {
-    const b=z.object({target:z.string().trim().min(1).max(1000)}).strict().parse(req.body);
-    return openReadingArticle(b.target);
+    const b=z.object({target:z.string().trim().min(1).max(1000),revision:z.number().int().min(1).max(2147483647).optional()}).strict().parse(req.body);
+    return openReadingArticle(b.target,b.revision);
   }));
   app.get("/reading/samples/:id",handle(async req => readingSample(params(req))));
   app.patch("/reading/samples/:id",{bodyLimit:4096},handle(async req => {

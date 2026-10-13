@@ -154,7 +154,7 @@ async function saveLabel(decision, clear = false, advance = true) {
   const current = state.sample; if (!current) return;
   saveDraft();
   const saved = await api('samples/' + current.id, { version: current.version, decision, reason: clear ? '' : $('reason').value.trim(), basis: $('basis').value });
-  clearDraft(current.id); if (saved.version > current.version) state.lastUndo = { id: current.id, version: saved.version };
+  clearDraft(current.id); if (saved.version > current.version) state.lastUndo = { id: current.id, version: saved.version, queueId: state.queue?.id };
   state.sample = { ...current, ...saved };
   if (state.queue) state.queue = await api('queues/' + state.queue.id);
   message(clear ? '已清除判断，历史记录仍保留。' : '标注已保存，公开内容未改变。');
@@ -197,7 +197,7 @@ async function loadRun(id, reset = false) {
   $('run-summary').replaceChildren(table(['模型', '准确率', '查准率', '查全率', 'F1', '误选', '漏选', '未评出'], d.run.models.map(m => { const s = d.run.summary[m] ?? {}; return [m, pct(s.accuracy), pct(s.precision), pct(s.recall), pct(s.f1), s.fp ?? '—', s.fn ?? '—', s.errors ?? '—']; })));
   $('run-cases').replaceChildren(...d.rows.map(c => { const row = node('div', '', 'list-row'); row.append(node('strong', c.title), node('p', `人工：${decisionNames[c.gold] ?? c.gold} · ${categoryName(c.stratum)}`, 'muted small'));
     for (const [model, x] of Object.entries(c.by_model)) row.append(node('p', `${model}：${decisionNames[x.decision] ?? '未评出'} · ${x.score ?? '无分数'}${x.error ? ' · ' + x.error : ''}`, 'small'));
-    const m = c.case_id.match(/^(.+)-r\d+$/); if (m) row.append(button('打开对应文章', async () => { const result = await api('open', { target: m[1] }); state.queue = null; await openSample(result.sampleId); }, 'link'));
+    const m = c.case_id.match(/^(.+)-r(\d+)$/); if (m) row.append(button('打开标注时的材料', async () => { const result = await api('open', { target: m[1], revision: Number(m[2]) }); state.queue = null; await openSample(result.sampleId); }, 'link'));
     const reason = Object.values(c.by_model).find(x => x.reason)?.reason; if (reason) row.append(node('p', reason, 'muted small')); return row;
   }));
   if (!d.rows.length) $('run-cases').append(node('p', '没有符合筛选条件的样本。', 'muted'));
@@ -236,7 +236,8 @@ $('reload-sample').addEventListener('click', () => perform(() => openSample(stat
 async function undoLabel(u) {
   if (!u || !canNavigate()) return;
   await api(`samples/${u.id}/undo`, { version: u.version }); clearDraft(u.id); state.lastUndo = null;
-  if (state.queue) { const index = state.queue.items.findIndex(i => i.sample_id === u.id); if (index >= 0) { await api(`queues/${state.queue.id}/position`, { position: index }); state.queue = await api('queues/' + state.queue.id); } }
+  if (u.queueId && state.queue?.id !== u.queueId) state.queue = await api('queues/' + u.queueId);
+  if (state.queue) { const index = state.queue.items.findIndex(i => i.sample_id === u.id); if (index >= 0) { await api(`queues/${state.queue.id}/position`, { position: index }); state.queue = await api('queues/' + state.queue.id); } else state.queue = null; }
   await openSample(u.id); await overview(); message('已撤销上一次，历史记录仍保留。');
 }
 $('undo').addEventListener('click', () => perform(() => undoLabel(state.lastUndo)));
@@ -261,8 +262,7 @@ document.addEventListener('keydown', event => {
 window.addEventListener('beforeunload', event => { if (hasDraft()) { saveDraft(); event.preventDefault(); event.returnValue = ''; } });
 perform(async () => {
   await overview(); const q = new URLSearchParams(location.search), sample = q.get('sample'), queue = q.get('queue'), target = q.get('article'), initialTab = q.get('tab');
-  if (queue) state.queue = await api('queues/' + encodeURIComponent(queue));
-  if (sample) await openSample(sample); else if (state.queue) await openQueue(state.queue.id); else if (target) { const result = await api('open', { target }); await openSample(result.sampleId); }
+  if (queue) await openQueue(queue); else if (sample) await openSample(sample); else if (target) { const result = await api('open', { target }); await openSample(result.sampleId); }
   if (['labels', 'bench', 'correct'].includes(initialTab)) await tab(initialTab);
   if (!state.sample) message('可以直接打开文章，或建立一个小批次开始阅读。');
 });

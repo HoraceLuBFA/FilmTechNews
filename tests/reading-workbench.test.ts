@@ -127,6 +127,7 @@ test('new article revisions never rewrite old material snapshots and stale corre
   assert.equal((await patch(`articles/${articles[0]}/correction`,{revision:1,version:2,score:80,selected:true,reason:'旧材料'})).statusCode,409);
   const fresh=(await patch('open',{target:articles[0]})).json();assert.notEqual(fresh.sampleId,sample);
   assert.equal((await get(`samples/${fresh.sampleId}`)).json().snapshot.material.bodyOriginal,'new technical details');
+  const historical=await patch('open',{target:articles[0],revision:1});assert.equal(historical.statusCode,200);assert.equal(historical.json().sampleId,sample);
 });
 
 test('either and missing AI outputs cannot inflate calibration accuracy',()=>{
