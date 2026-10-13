@@ -58,6 +58,7 @@ async function tab(name) {
   for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
   for (const key of ['read', 'labels', 'bench', 'correct']) $('tab-' + key).hidden = name !== key;
   updateUrl();
+  if (name === 'read' && state.sample) renderSample();
   if (name === 'labels') await loadLabels();
   if (name === 'bench') await loadBench();
   if (name === 'correct') renderCorrection();
@@ -93,7 +94,7 @@ async function openSample(id) {
   const seq = ++loadSequence, data = await api('samples/' + encodeURIComponent(id));
   if (seq !== loadSequence) return;
   state.sample = data; state.body = data.snapshot.bodyStatus === 'ok' && data.snapshot.material.bodyOriginal ? 'full' : 'summary';
-  await tab('read'); renderSample(); $('queue-tools').open = false; updateUrl();
+  await tab('read'); $('queue-tools').open = false; updateUrl();
   const first = window.matchMedia('(max-width:820px)').matches ? $('reading-side') : $('reader');
   window.scrollTo({ top: first.getBoundingClientRect().top + window.scrollY - 12, behavior: 'instant' });
 }
