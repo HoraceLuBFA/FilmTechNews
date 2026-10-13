@@ -16,6 +16,7 @@ export interface ItemRow {
   category: string | null;
   tags: string[];
   score: number | null;
+  score_origin?: string;
   selected: boolean;
   eligible: boolean;
   channel: "news" | "x";
@@ -53,6 +54,7 @@ export interface ItemRow {
 /** Columns every item listing selects. Internal judgement details never leave this layer. */
 export const ITEM_COLUMNS = sql`
   p.article_id AS id, p.revision, p.title, p.original_title, p.summary, p.reason, p.category, p.tags, p.score,
+  CASE WHEN EXISTS(SELECT 1 FROM editorial_overrides eo WHERE eo.article_id=p.article_id AND jsonb_typeof(eo.fields->'score')='number') THEN 'manual' ELSE 'ai' END AS score_origin,
   p.selected, p.eligible, p.channel, p.url, p.published_at, p.discovered_at, p.timeline_at, p.sort_at, p.first_party, p.visibility,
   p.body_mode, p.syndicate, p.indexable, p.visible_after, p.backfill, p.fact_id, p.story_id,
   s.id AS source_id, s.name AS source_name, s.kind AS source_kind, s.participation_mode AS source_mode, s.icon_url AS source_icon,
@@ -177,6 +179,7 @@ export function toItemSummary(row: ItemRow): ItemSummary {
     category: (row.category as CategoryKey | null) ?? null,
     tags: displayTags(row.tags),
     score: row.score === null ? null : Math.round(Number(row.score)),
+    ...(row.score_origin === 'manual' ? { scoreOrigin: 'manual' as const } : {}),
     selected: row.selected,
     channel: row.channel,
     story: row.story_public_id ? { publicId: row.story_public_id, title: row.story_title ?? "" } : null,
@@ -191,6 +194,7 @@ export function toFeedItemSummary(row: ItemRow): FeedItemSummary {
     id: item.id, title: item.title, summary: item.summary, reason: item.reason,
     source: { name: item.source.name }, publishedAt: item.publishedAt, discoveredAt: item.discoveredAt, timelineAt: item.timelineAt,
     category: item.category, tags: item.tags, score: item.score, selected: item.selected, channel: item.channel,
+    ...(item.scoreOrigin ? { scoreOrigin: item.scoreOrigin } : {}),
     x: item.x ? {
       authorName: item.x.authorName, handle: item.x.handle, avatarUrl: item.x.avatarUrl,
       ...(item.x.avatarSrcSet ? { avatarSrcSet: item.x.avatarSrcSet } : {}), media: item.x.media,

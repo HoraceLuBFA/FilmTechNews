@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>阅读与标注 · 影视技术日报</title><link rel="stylesheet" href="./reading.css"></head>
+<body><main>
+<header><div><p class="eyebrow">FILMTECHNEWS · 私有编辑工作台</p><h1>阅读与标注</h1><p class="muted">积累您的专业判断，按需对照现有 AI 评分。</p></div><a href="../">返回运行日志</a></header>
+<nav class="tabs" aria-label="工作台导航"><button data-tab="read" aria-selected="true">阅读与标注</button><button data-tab="labels" aria-selected="false">我的标注</button><button data-tab="bench" aria-selected="false">评测对照</button><button data-tab="correct" aria-selected="false">人工修正</button></nav>
+<p id="message" role="status" aria-live="polite"></p>
+<section id="tab-read">
+  <details class="panel" id="queue-tools" open><summary>选择阅读内容</summary>
+    <form id="open-form" class="controls"><input id="target" placeholder="粘贴本站文章链接、原文链接或文章编号" aria-label="文章链接或编号" maxlength="1000"><button type="submit">打开文章</button></form>
+    <form id="queue-form" class="controls"><label>抽样 <select id="size"><option>20</option><option selected>50</option><option>100</option></select> 篇</label><select id="category" aria-label="抽样类别"><option value="">全部类别</option></select><select id="mode" aria-label="抽样方式"><option value="mixed">类别与分数段混合</option><option value="boundary">边界样本（45–75 分）</option></select><button type="submit">建立阅读队列</button></form>
+    <div id="queues" class="queue-list"></div>
+  </details>
+  <div class="reading-grid">
+    <article class="panel reader" id="reader" hidden>
+      <div class="controls small"><span id="source" class="muted"></span><span id="revision" class="muted"></span><a id="original-link" target="_blank" rel="noopener noreferrer">打开原文</a><a id="public-link" target="_blank" rel="noopener noreferrer">本站详情</a></div>
+      <h2 id="article-title"></h2><p id="original-title" class="muted"></p><p id="material-status" class="notice"></p>
+      <div class="controls"><button id="show-full" aria-pressed="true">原文正文</button><button id="show-summary" aria-pressed="false">中文摘要</button><span id="body-length" class="muted small"></span></div>
+      <div id="article-body" class="body"></div>
+      <details id="ai-panel"><summary>查看 AI 判断与当前公开状态</summary><div id="ai-details" class="body small"></div></details>
+    </article>
+    <aside id="reading-side" class="panel" hidden>
+      <h2>阅读进度</h2><p id="progress-text"></p><progress id="progress" max="1" value="0"></progress><p id="label-state" class="muted"></p>
+      <details id="annotation-tools"><summary>理由、阅读依据与修改</summary>
+      <label for="reason">选填理由</label><textarea id="reason" maxlength="1000" rows="4" placeholder="一句话说明为什么值得推荐，或为什么不必推荐"></textarea>
+      <div id="reason-tags" class="controls small"><button data-reason="方法启发">方法启发</button><button data-reason="制作经验">制作经验</button><button data-reason="教学价值">教学价值</button><button data-reason="增量不足">增量不足</button><button data-reason="宣传较多">宣传较多</button><button data-reason="证据不足">证据不足</button></div>
+      <label class="controls">阅读依据 <select id="basis"><option value="full">已抓取正文</option><option value="summary">中文摘要</option><option value="original">原文网站</option></select></label>
+      <div class="controls small"><button id="save-reason">保存理由／依据</button><button id="clear-label">清除标注</button><button id="reload-sample">重新读取</button></div>
+      <details><summary>这篇文章的标注历史</summary><div id="history"></div></details>
+      </details>
+    </aside>
+  </div>
+  <div id="welcome" class="empty panel"><h2>从一篇文章或一个小批次开始</h2><p>三键回答的是：这篇材料本身是否值得本站专业读者优先阅读？“两可”表示两种选择都合理，“跳过”保留为未判断。</p><p class="muted">标注只进入私有样本库。需要改变公开分数或精选状态时，使用单独的人工修正。</p></div>
+  <div id="judge-bar" hidden><div class="judgements"><button data-decision="select" class="positive">该选 <kbd>1</kbd></button><button data-decision="reject">不该选 <kbd>2</kbd></button><button data-decision="either">两可 <kbd>3</kbd></button></div><div class="controls navigation"><button id="prev">上一篇</button><button id="skip">跳过</button><button id="next">下一篇</button><button id="undo" disabled>撤销上一次</button><label><input id="auto-next" type="checkbox" checked> 标注后下一篇</label></div></div>
+</section>
+<section id="tab-labels" hidden>
+  <div class="panel"><h2>我的判断</h2><div id="label-counts" class="stats"></div><div id="category-counts" class="muted small"></div><form id="labels-form" class="controls"><input id="label-query" type="search" placeholder="搜索标题或标注理由" maxlength="200" aria-label="搜索标注"><select id="label-filter" aria-label="标注筛选"><option value="">全部判断</option><option value="select">该选</option><option value="reject">不该选</option><option value="either">两可</option></select><button>查询</button></form><div id="labels-list"></div><div class="controls"><button id="labels-prev">上一页</button><span id="labels-page"></span><button id="labels-next">下一页</button></div></div>
+</section>
+<section id="tab-bench" hidden>
+  <div class="panel"><h2>准备校准批次</h2><p>固定已标注材料、正文版本和理由，便于以后手动消化。只生成历史评分对照时，不调用模型、不调整评分规则。</p><form id="batch-form" class="controls"><input id="batch-title" placeholder="批次名称，例如：第一批专业阅读判断" maxlength="100" aria-label="校准批次名称" required><select id="batch-queue" aria-label="批次范围"><option value="">全部已标注样本</option></select><button>冻结校准批次</button></form><div id="batches"></div></div>
+  <div class="panel"><h2>SelectBench</h2><p class="muted">历史评分对照记录的是材料快照中的原始 AI 判断，独立于人工修正和事件去重。真实重评需另行手动发起；本页不会自动消化标注。</p><div id="runs"></div></div>
+  <div class="panel" id="bench-detail" hidden><h2 id="run-title"></h2><div id="run-summary"></div><form id="bench-form" class="controls"><select id="bench-model" aria-label="评测模型"></select><select id="bench-outcome" aria-label="评测结果筛选"><option value="">全部样本</option><option value="fp">误选</option><option value="fn">漏选</option><option value="tp">选对</option><option value="tn">正确不选</option><option value="either">两可</option><option value="error">未评出</option></select><select id="bench-stratum" aria-label="评测类别"><option value="">全部类别</option></select><label><input id="bench-disagree" type="checkbox">只看模型分歧</label><button>筛选</button></form><div id="run-cases"></div><details><summary>门槛变化对照</summary><div id="run-sweep"></div></details></div>
+</section>
+<section id="tab-correct" hidden>
+  <div class="panel"><h2>单篇人工修正</h2><p>先从阅读页面或我的标注打开一篇文章。分数和精选状态分别设置；恢复为 AI 判断会清除相应人工覆盖。</p><p id="correction-target" class="notice"></p><form id="correction-form"><div class="controls"><label>人工分数 <input id="correction-score" type="number" min="0" max="100" step="1" placeholder="留空恢复 AI" aria-label="人工分数"></label><label>精选状态 <select id="correction-selected"><option value="auto">恢复 AI 判断</option><option value="true">设为精选</option><option value="false">取消精选</option></select></label></div><label for="correction-reason">修正原因（必填）</label><textarea id="correction-reason" rows="3" maxlength="1000" required></textarea><button id="correction-submit" type="submit">预览修正</button></form><p class="muted">提交后通过原有公开读取层同步网页、RSS 和 API。原始 AI 评分及报刊旧修订保留；本操作不重写摘要、不调用模型，也不发起报刊重建。精选变动仍会参与站点原有报刊更新。</p></div>
+</section>
+<dialog id="correction-dialog"><h2>确认发布这篇文章的修正</h2><p id="correction-preview"></p><p class="muted">只有这里的提交会改变该篇文章的公开结果。</p><div class="controls"><button id="correction-cancel">返回修改</button><button id="correction-confirm" class="positive">确认发布</button></div></dialog>
+<footer class="muted">仅管理员可见 · 标注与历史对照不调用模型 · 评分标准的修改另行确认</footer>
+</main><script src="./reading.js" defer></script></body></html>

@@ -41,10 +41,10 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-2">
           <span className="hidden lg:inline-flex">
-            <ScoreLabel score={item.score} />
+            <ScoreLabel origin={item.scoreOrigin} score={item.score} />
           </span>
           <span className="lg:hidden">
-            <ScoreLabel score={item.score} compact />
+            <ScoreLabel origin={item.scoreOrigin} score={item.score} compact />
           </span>
           <span className="-my-1 hidden lg:inline-flex">
             <StarButton item={item} />

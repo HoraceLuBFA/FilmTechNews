@@ -8,6 +8,7 @@ import { Conflict } from "@aihot/backend/admin/sources";
 import { sendProblem } from "../http/respond.ts";
 import { resumePausedArticle } from "@aihot/backend/jobs/content";
 import { ARTICLE_ID_PATTERN } from "@aihot/contracts/taxonomy";
+import { registerPrivateReading } from "./private-reading.ts";
 
 export function registerPrivateLog(app: FastifyInstance) {
   app.register(async (privateApp) => {
@@ -23,6 +24,8 @@ export function registerPrivateLog(app: FastifyInstance) {
         return sendProblem(req, reply, { status: 403, code: "forbidden", detail: "same-origin request required" });
       }
     });
+
+    registerPrivateReading(privateApp);
 
     privateApp.patch("/processing/:id/resume", { bodyLimit: 512 }, async (req, reply) => {
       const id = (req.params as { id: string }).id;

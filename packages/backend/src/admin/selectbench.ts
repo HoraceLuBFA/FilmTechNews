@@ -2,8 +2,7 @@
 // scripts/eval-selection.ts (imported automatically) or an uploaded report; the admin compares
 // models on the same cases and browses each case.
 import { randomBytes } from "node:crypto";
-import { sql } from "../db.ts";
-import { audit } from "./auth.ts";
+import { sql, type Tx } from "../db.ts";
 
 interface CaseIn {
   caseId: string;
@@ -26,7 +25,7 @@ interface ModelReport {
 }
 
 /** Accepts { meta, models } or the older report shape keyed by model name. */
-export async function importSelectBenchRun(report: unknown, label: string, actor: string) {
+export async function importSelectBenchRun(report: unknown, label: string, actor: string, transaction?: Tx) {
   const r = report as { meta?: Record<string, unknown>; models?: Record<string, ModelReport> } & Record<string, ModelReport>;
   const models = (r.models ?? Object.fromEntries(Object.entries(r).filter(([k]) => k !== "meta"))) as Record<string, ModelReport>;
   const names = Object.keys(models).filter((m) => models[m]?.summary);
@@ -35,7 +34,7 @@ export async function importSelectBenchRun(report: unknown, label: string, actor
   const id = `sb-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${randomBytes(3).toString("hex")}`;
   const summary = Object.fromEntries(names.map((m) => [m, { ...models[m]!.summary, sweep: models[m]!.sweep ?? [] }]));
   const sampleSize = Number(meta.n ?? (models[names[0]!]!.summary as { n?: number }).n ?? 0);
-  await sql.begin(async (tx) => {
+  const write = async (tx: Tx) => {
     await tx`
       INSERT INTO selectbench_runs (id, label, split, sample_size, seed, prompt_version, models, summary, imported_by)
       VALUES (${id}, ${label}, ${(meta.split as string) ?? null}, ${sampleSize}, ${(meta.seed as number) ?? null}, ${(meta.promptVersion as string) ?? null}, ${names}, ${tx.json(summary as never)}, ${actor})`;
@@ -60,8 +59,11 @@ export async function importSelectBenchRun(report: unknown, label: string, actor
         await tx`INSERT INTO selectbench_results ${tx(rows)} ON CONFLICT DO NOTHING`;
       }
     }
-  });
-  await audit(actor, "selectbench.import", `selectbench:${id}`, null, null, { label, models: names, sampleSize });
+    await tx`INSERT INTO audit_log(actor,action,subject,after) VALUES (${actor},'selectbench.import',${`selectbench:${id}`},
+      ${tx.json({ label, models: names, sampleSize } as never)})`;
+  };
+  if (transaction) await write(transaction);
+  else await sql.begin(write);
   return { id };
 }
 

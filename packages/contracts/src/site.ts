@@ -57,6 +57,8 @@ export interface ItemSummary {
   category: CategoryKey | null;
   tags: string[];
   score: number | null;
+  /** Absent on older responses and ordinary AI judgements. */
+  scoreOrigin?: "manual";
   selected: boolean;
   channel: "news" | "x";
   story: StoryRef | null;
@@ -64,7 +66,7 @@ export interface ItemSummary {
 }
 
 /** The fields rendered by a site feed card; full original text lives in the item detail. */
-export interface FeedItemSummary extends Pick<ItemSummary, "id" | "title" | "summary" | "reason" | "publishedAt" | "timelineAt" | "category" | "tags" | "score" | "selected" | "channel"> {
+export interface FeedItemSummary extends Pick<ItemSummary, "id" | "title" | "summary" | "reason" | "publishedAt" | "timelineAt" | "category" | "tags" | "score" | "scoreOrigin" | "selected" | "channel"> {
   /** Additive for older clients; collection fallback when publishedAt is absent. */
   discoveredAt?: string;
   source: Pick<SourceRef, "name">;

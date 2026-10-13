@@ -91,6 +91,8 @@ export interface PublishOptions {
   now?: Date;
   /** Historical import: the item was already public, so it is released at its discovery time. */
   releasedAt?: Date | null;
+  /** Score/selection-only editorial changes need no new image preparation. */
+  refreshMedia?: boolean;
 }
 
 export interface PublishResult {
@@ -299,7 +301,7 @@ export async function publishArticleTx(tx: Tx, articleId: string, options: Publi
     await enqueue(QUEUES.notifySelected, { articleId }, { singletonKey: `selected:${articleId}`, startAfter: new Date(at.getTime() + 5_000) }, tx);
   }
   // Ordinary summaries and historical imports need the same source-image cache as selected items.
-  if (eligible && visibility === "public" && changed) {
+  if (eligible && visibility === "public" && changed && options.refreshMedia !== false) {
     await enqueue(QUEUES.prepareMedia, { articleId }, { singletonKey: `media:${articleId}` }, tx);
   }
 

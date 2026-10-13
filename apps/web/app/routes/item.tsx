@@ -195,7 +195,7 @@ export default function ItemPage() {
   const verdict = (item.selected || item.score !== null) && (
     <div className="flex items-center gap-2">
       {item.selected && <SelectedBadge />}
-      <ScoreLabel score={item.score} />
+      <ScoreLabel origin={item.scoreOrigin} score={item.score} />
     </div>
   );
 
@@ -239,7 +239,7 @@ export default function ItemPage() {
           <p className="text-[13.5px] leading-[1.8] text-ink-2">{item.reason}</p>
         </RailSection>
       ) : (
-        verdict && <RailSection title="AI 评分">{verdict}</RailSection>
+        verdict && <RailSection title={item.scoreOrigin === "manual" ? "人工评分" : "AI 评分"}>{verdict}</RailSection>
       )}
       {item.tags.length > 0 && (
         <RailSection title="标签">
@@ -306,7 +306,7 @@ export default function ItemPage() {
             )}
             {item.score !== null && (
               <span className="ml-1 lg:hidden">
-                <ScoreLabel score={item.score} />
+                <ScoreLabel origin={item.scoreOrigin} score={item.score} />
               </span>
             )}
           </div>
