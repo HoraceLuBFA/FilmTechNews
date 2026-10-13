@@ -117,6 +117,7 @@ test('manual correction affects only the explicit article, retains AI scores, la
   assert.equal((await patch(`articles/${articles[0]}/correction`,{revision:1,version:0,score:20,selected:false,reason:'过期设置'})).statusCode,409);
   assert.equal((await patch(`articles/${articles[0]}/correction`,{revision:1,version:1,score:null,selected:null,reason:'恢复 AI 判断'})).statusCode,200);
   const restored=toItemSummary((await fetchItemsByIds([articles[0]!])).get(articles[0]!)!);assert.equal(restored.score,28);assert.equal(restored.selected,false);assert.equal(restored.scoreOrigin,undefined);
+  assert.equal((await patch(`articles/${articles[0]}/correction`,{revision:1,version:2,score:null,selected:null,reason:'中文'.repeat(500)})).statusCode,200,'1000 Chinese characters fit the form and the byte limit');
 });
 
 test('new article revisions never rewrite old material snapshots and stale correction is refused',async()=>{

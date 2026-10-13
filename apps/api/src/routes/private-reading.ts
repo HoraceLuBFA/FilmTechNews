@@ -29,7 +29,7 @@ export function registerPrivateReading(app: FastifyInstance) {
     const [queues,batches]=await Promise.all([readingQueues(),readingBatches()]);
     return {queues,categories:CATEGORIES,batches};
   }));
-  app.patch("/reading/open",{bodyLimit:2048},handle(async req => {
+  app.patch("/reading/open",{bodyLimit:4096},handle(async req => {
     const b=z.object({target:z.string().trim().min(1).max(1000)}).strict().parse(req.body);
     return openReadingArticle(b.target);
   }));
@@ -75,7 +75,7 @@ export function registerPrivateReading(app: FastifyInstance) {
     if (!data) throw new ReadingError(404,'没有找到这次评测。');
     return data;
   }));
-  app.patch("/reading/articles/:id/correction",{bodyLimit:2048},handle(async req => {
+  app.patch("/reading/articles/:id/correction",{bodyLimit:4096},handle(async req => {
     const articleId=(req.params as {id:string}).id;
     if(!ARTICLE_ID_PATTERN.test(articleId)) throw new ReadingError(400,'文章编号无效。');
     const b=z.object({revision:z.number().int().positive(),version,score:z.number().int().min(0).max(100).nullable(),selected:z.boolean().nullable(),reason:z.string().trim().min(1).max(1000)}).strict().parse(req.body);
