@@ -7,7 +7,7 @@ import { closeDb, sql } from "@aihot/backend/db";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { stopBoss } from "@aihot/backend/jobs/queue";
 import { publishArticle, publishArticleTx } from "@aihot/backend/publication/publish";
-import { candidates, composeDaily, composeWeekly, composeMonthly, refreshReports, catchUpReports } from "@aihot/backend/reports/compose";
+import { candidates, composeDaily, composeWeekly, composeMonthly, refreshReports, catchUpReports, dailyWindow } from "@aihot/backend/reports/compose";
 
 const T = tag();
 const SOURCE = `test-report-boundary-${T}`;
@@ -57,6 +57,9 @@ test("historical weekly and monthly reports include backfills and respect an exp
   assert.equal(regenerated!.content.generator.mode,undefined);
 });
 after(async () => {
+  await sql`DELETE FROM settings WHERE key='reports.frozen'`;
+  await sql`DELETE FROM reports WHERE kind='daily' AND key IN ('2026-10-15','2026-10-16')`;
+  await sql`DELETE FROM reports WHERE (kind='weekly' AND key IN ('2026-W41','2026-W42')) OR (kind='monthly' AND key IN ('2026-09','2026-10'))`;
   await sql`DELETE FROM reports WHERE (kind='weekly' AND key='2020-W07') OR (kind='weekly' AND key IN ('2020-W02','2020-W01')) OR (kind='monthly' AND key IN ('2020-02','2020-01','2019-12'))`;
   await sql`DELETE FROM reports WHERE kind = 'daily' AND key IN ('2020-01-02', '2020-01-03', '2020-01-04', '2020-01-05', '2020-02-02', '2020-02-03', '2020-01-07', '2020-01-08')`;
   await provider.close();
@@ -179,6 +182,72 @@ test("catch-up does not publish today's daily before Beijing 09:00", async () =>
   assert.equal((await sql`SELECT 1 FROM reports WHERE kind='daily' AND key='2020-01-08'`).length,0);
   await catchUpReports(new Date('2020-01-08T01:00:00Z'),1);
   assert.equal((await sql`SELECT 1 FROM reports WHERE kind='daily' AND key='2020-01-08'`).length,1);
+});
+
+test("the October 15 daily switches to 08:00 and keeps a full 24-hour source-date window", async () => {
+  const old = dailyWindow('2026-10-14');
+  assert.equal(old.end.toISOString(), '2026-10-14T01:00:00.000Z');
+  const { start, end } = dailyWindow('2026-10-15');
+  assert.equal(start.toISOString(), '2026-10-14T00:00:00.000Z');
+  assert.equal(end.toISOString(), '2026-10-15T00:00:00.000Z');
+  assert.equal(+end - +start, 86400000);
+  const before = await selected('new-cutoff-before', '2026-10-13T23:59:59Z', '2026-10-14T01:00:00Z');
+  const atStart = await selected('new-cutoff-start', '2026-10-14T00:00:00Z', '2026-10-14T01:00:00Z');
+  // Other suites leave current-day fixtures; keep this boundary item inside the section capacity.
+  await sql`UPDATE publications SET score=100 WHERE article_id=${atStart}`;
+  await composeDaily('2026-10-15');
+  const [r] = await sql`SELECT content,window_start,window_end FROM reports WHERE kind='daily' AND key='2026-10-15'`;
+  const ids = r!.content.sections.flatMap((s:any) => s.items.map((i:any) => i.itemId));
+  assert.ok(ids.includes(atStart));
+  assert.ok(!ids.includes(before));
+  assert.equal(r!.window_start.toISOString(), start.toISOString());
+  assert.equal(r!.window_end.toISOString(), end.toISOString());
+  await catchUpReports(new Date('2026-10-15T23:59:59Z'), 1);
+  assert.equal((await sql`SELECT 1 FROM reports WHERE kind='daily' AND key='2026-10-16'`).length, 0);
+  await catchUpReports(new Date('2026-10-16T00:00:00Z'), 1);
+  assert.equal((await sql`SELECT 1 FROM reports WHERE kind='daily' AND key='2026-10-16'`).length, 1);
+});
+
+test("future weekly and monthly catch-up starts at 08:00 and retains natural period boundaries", async () => {
+  await catchUpReports(new Date('2026-10-18T23:59:59Z'), 0);
+  assert.equal((await sql`SELECT 1 FROM reports WHERE kind='weekly' AND key='2026-W42'`).length, 0);
+  await catchUpReports(new Date('2026-10-19T00:00:00Z'), 0);
+  const [week] = await sql`SELECT window_start,window_end FROM reports WHERE kind='weekly' AND key='2026-W42'`;
+  assert.equal(week!.window_start.toISOString(), '2026-10-11T16:00:00.000Z');
+  assert.equal(week!.window_end.toISOString(), '2026-10-18T16:00:00.000Z');
+  await catchUpReports(new Date('2026-10-31T23:59:59Z'), 0);
+  assert.equal((await sql`SELECT 1 FROM reports WHERE kind='monthly' AND key='2026-10'`).length, 0);
+  await catchUpReports(new Date('2026-11-01T00:00:00Z'), 0);
+  const [month] = await sql`SELECT window_start,window_end FROM reports WHERE kind='monthly' AND key='2026-10'`;
+  assert.equal(month!.window_start.toISOString(), '2026-09-30T16:00:00.000Z');
+  assert.equal(month!.window_end.toISOString(), '2026-10-31T16:00:00.000Z');
+});
+
+test("frozen existing daily, weekly and monthly reports ignore changed inputs and explicit regeneration", async () => {
+  const before = await sql`SELECT * FROM reports ORDER BY id`;
+  const revisions = await sql`SELECT * FROM report_revisions ORDER BY report_id,revision`;
+  const maxId = Math.max(...before.map(r => Number(r.id)));
+  await sql`INSERT INTO settings(key,value) VALUES('reports.frozen',${sql.json({ throughId: maxId })})`;
+  try {
+    const hits = provider.hits();
+    await selected('frozen-late-arrival', '2020-01-06T04:00:00Z', '2020-03-01T00:00:00Z');
+    assert.equal((await composeDaily('2020-01-07', 'explicit rebuild', { historical: true })).changed, false);
+    assert.equal((await composeWeekly('2020-W02', 'explicit rebuild')).changed, false);
+    assert.equal((await composeMonthly('2020-01', 'explicit rebuild')).changed, false);
+    assert.deepEqual((await refreshReports(new Date('2026-10-17T00:00:00Z'))).generated, []);
+    assert.deepEqual(await sql`SELECT * FROM reports ORDER BY id`, before);
+    assert.deepEqual(await sql`SELECT * FROM report_revisions ORDER BY report_id,revision`, revisions);
+    assert.equal(provider.hits(), hits);
+    // Protection is scoped to the snapshot: later issues still refresh normally.
+    await composeDaily('2020-01-09');
+    const id = await selected('unfrozen-late-arrival', '2020-01-08T04:00:00Z', '2020-03-01T00:00:00Z');
+    assert.equal((await composeDaily('2020-01-09')).changed, true);
+    const [next] = await sql`SELECT content FROM reports WHERE kind='daily' AND key='2020-01-09'`;
+    assert.ok(next!.content.sections.some((s:any) => s.items.some((i:any) => i.itemId === id)));
+  } finally {
+    await sql`DELETE FROM settings WHERE key='reports.frozen'`;
+    await sql`DELETE FROM reports WHERE kind='daily' AND key='2020-01-09'`;
+  }
 });
 
 /** Observe an actual PostgreSQL lock wait before advancing the clock or releasing the transaction. */

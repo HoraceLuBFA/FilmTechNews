@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { SITE } from "@aihot/industry/site";
+import { dailyReportHour, periodReportHour } from "@aihot/industry/reports";
 import { CATEGORIES } from "@aihot/industry/taxonomy";
 import { promptText, promptVersion } from "../editorial/prompts.ts";
 import { modelFor } from "../editorial/models.ts";
@@ -36,6 +37,18 @@ async function unchanged(kind: string, key: string, hash: string): Promise<boole
   const [row] = await sql`SELECT 1 FROM reports WHERE kind=${kind} AND key=${key}
                          AND content->'generator'->>'inputHash'=${hash}`;
   return !!row;
+}
+
+// The deployment snapshot protects existing editions, including explicit regeneration calls.
+async function frozenReport(kind: string, key: string) {
+  const [row] = await sql`SELECT r.content FROM reports r JOIN settings s ON s.key='reports.frozen'
+    WHERE r.kind=${kind} AND r.key=${key} AND r.id <= (s.value->>'throughId')::bigint`;
+  return row;
+}
+
+export function dailyWindow(date: string): { start: Date; end: Date } {
+  const end = new Date(+beijingMidnight(date) + dailyReportHour(date) * 3600000);
+  return { start: new Date(+end - 86400000), end };
 }
 
 const SECTION_OF: Record<string, string> = Object.fromEntries(CATEGORIES.map((c) => [c.key, c.section]));
@@ -116,7 +129,7 @@ async function writeLead(kind: string, key: string, entries: ReportEntry[], mode
   const res = await chatJson({
     model, purpose: "report_lead", subject: `report:${kind}:${key}`, promptVersion: historical ? `${REPORT_VERSION}:historical-v1` : REPORT_VERSION,
     system: promptText("report-daily-lead"),
-    user: `本期：${key}，按原文发布时间归档，覆盖前一天北京时间09:00至本日09:00（含起点，不含终点）。仅使用本期材料，不把晚录入的旧报道描述为当天发布。${historical ? "这是历史补刊，导语不得暗示实时发布；没有条目时说明当前来源与窗口内暂无入选材料，这不代表全行业没有新闻，highlights返回空数组。" : ""}\n${list || "本期入选条目：0。"}`,
+    user: `本期：${key}，按原文发布时间归档，覆盖前一天北京时间${String(dailyReportHour(key)).padStart(2, "0")}:00至本日同一时刻的24小时（含起点，不含终点）。仅使用本期材料，不把晚录入的旧报道描述为当天发布。${historical ? "这是历史补刊，导语不得暗示实时发布；没有条目时说明当前来源与窗口内暂无入选材料，这不代表全行业没有新闻，highlights返回空数组。" : ""}\n${list || "本期入选条目：0。"}`,
     schema: LeadSchema, temperature: 0.3, maxTokens: 800,
   });
   const highlights = res.data.highlights
@@ -142,15 +155,16 @@ async function saveReport(kind: "daily" | "weekly" | "monthly", key: string, sta
   });
 }
 
-/** Daily report for Beijing date D covers source publication times [D-1 09:00, D 09:00). */
+/** Daily source-publication window: exactly 24 hours, with the cutoff effective on the issue date. */
 export async function composeDaily(date: string, reason = "scheduled", options: { historical?: boolean; duplicateItemIds?: string[] } = {}) {
   return withEditionLock("daily", date, () => composeDailyLocked(date, reason, options));
 }
 
 async function composeDailyLocked(date: string, reason: string, options: { historical?: boolean; duplicateItemIds?: string[] }) {
+  const frozen = await frozenReport("daily", date);
+  if (frozen) return { key: date, entries: Number(frozen.content.metrics?.totalEvents ?? 0), changed: false };
   if (options.duplicateItemIds?.length && !options.historical) throw new Error("Duplicate overrides are only supported for explicit historical editions");
-  const end = new Date(beijingMidnight(date).getTime() + 9 * 3600 * 1000);
-  const start = new Date(end.getTime() - 86400000);
+  const { start, end } = dailyWindow(date);
   const all = await candidates(start, end, options.historical);
   // Historical imports have no event groups. An operator may omit confirmed duplicate coverage
   // from this edition without changing its publication, score or selected status.
@@ -226,6 +240,8 @@ async function composePeriod(kind: "weekly" | "monthly", key: string, startDate:
 }
 
 async function composePeriodLocked(kind: "weekly" | "monthly", key: string, startDate: string, endDateInclusive: string, reason: string, options: PeriodOptions) {
+  const frozen = await frozenReport(kind, key);
+  if (frozen) return { key, entries: frozen.content.storyOrder?.length ?? 0, changed: false };
   const start = beijingMidnight(startDate);
   let end = beijingMidnight(addDays(endDateInclusive, 1));
   if (options.asOf) {
@@ -295,9 +311,10 @@ export async function composeMonthly(label: string, reason = "scheduled", option
 export async function refreshReports(now = new Date()): Promise<{ generated: string[] }> {
   const generated: string[] = [];
   const today = beijingDate(now);
-  const latestDaily = now >= new Date(+beijingMidnight(today) + 9 * 3600000) ? today : addDays(today, -1);
+  const latestDaily = now >= dailyWindow(today).end ? today : addDays(today, -1);
   const existing = await sql<{ kind: "daily" | "weekly" | "monthly"; key: string }[]>`
     SELECT kind, key FROM reports WHERE window_end <= ${now}
+      AND NOT EXISTS (SELECT 1 FROM settings s WHERE s.key='reports.frozen' AND reports.id <= (s.value->>'throughId')::bigint)
     ORDER BY CASE kind WHEN 'daily' THEN 0 WHEN 'weekly' THEN 1 ELSE 2 END, key`;
   for (const r of existing) {
     if (shutdownSignal.signal.aborted) break;
@@ -320,7 +337,7 @@ export async function catchUpReports(now = new Date(), days = 7): Promise<{ gene
   const today = beijingDate(now);
   const bjHour = Number(new Date(now.getTime() + 8 * 3600000).toISOString().slice(11, 13));
   const [first] = await sql<{ key: string | null }[]>`SELECT min(key) AS key FROM reports WHERE kind = 'daily'`;
-  const latestDue = bjHour >= 9 ? today : addDays(today, -1);
+  const latestDue = now >= dailyWindow(today).end ? today : addDays(today, -1);
   for (let i = days - 1; i >= 0; i--) {
     if (shutdownSignal.signal.aborted) return { generated }; // the next hourly run continues
     const d = addDays(latestDue, -i);
@@ -331,10 +348,10 @@ export async function catchUpReports(now = new Date(), days = 7): Promise<{ gene
       generated.push(`daily:${d}`);
     }
   }
-  // Last complete ISO week (Monday 10:00 onwards).
+  // Last complete ISO week, after its issue's publication hour on Monday.
   const dow = (new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7;
   const lastWeek = isoWeekLabel(addDays(today, -dow - 7));
-  const weekDue = dow > 0 || bjHour >= 10;
+  const weekDue = dow > 0 || bjHour >= periodReportHour("weekly", lastWeek);
   if (weekDue) {
     const [w] = await sql`SELECT 1 FROM reports WHERE kind = 'weekly' AND key = ${lastWeek}`;
     if (!w) {
@@ -342,10 +359,11 @@ export async function catchUpReports(now = new Date(), days = 7): Promise<{ gene
       generated.push(`weekly:${lastWeek}`);
     }
   }
-  // Last complete month (1st 10:30 onwards).
+  // Last complete month, after its issue's publication hour on the 1st.
   const [y, mo, dd] = today.split("-").map(Number) as [number, number, number];
   const prevMonth = mo === 1 ? `${y - 1}-12` : `${y}-${String(mo - 1).padStart(2, "0")}`;
-  const monthDue = dd > 1 || bjHour > 10 || (bjHour === 10 && Number(new Date(now.getTime() + 8 * 3600000).toISOString().slice(14, 16)) >= 30);
+  const bjMinute = Number(new Date(now.getTime() + 8 * 3600000).toISOString().slice(14, 16));
+  const monthDue = dd > 1 || bjHour + bjMinute / 60 >= periodReportHour("monthly", prevMonth);
   if (monthDue) {
     const [m] = await sql`SELECT 1 FROM reports WHERE kind = 'monthly' AND key = ${prevMonth}`;
     if (!m) {

@@ -177,11 +177,14 @@ def snapshot(now):
         try: s.update(json.loads(r.stdout)); s['db_ok'] = True
         except ValueError: pass
     expected = {}
-    if now.hour >= 10: expected['daily'] = now.date().isoformat()
-    if now.weekday() == 0 and now.hour >= 11:
+    daily_hour = 8 if now.date().isoformat() >= '2026-10-15' else 9
+    if now.hour >= daily_hour + 1: expected['daily'] = now.date().isoformat()
+    period_hour = 8 if now.date().isoformat() >= '2026-10-15' else 10
+    if now.weekday() == 0 and now.hour >= period_hour + 1:
         y, w, _ = (now.date() - dt.timedelta(days=7)).isocalendar()
         expected['weekly'] = '{}-W{:02d}'.format(y, w)
-    if now.day == 1 and (now.hour, now.minute) >= (11, 30):
+    month_deadline = (9, 0) if now.date().isoformat() >= '2026-10-15' else (11, 30)
+    if now.day == 1 and (now.hour, now.minute) >= month_deadline:
         expected['monthly'] = (now.date().replace(day=1) - dt.timedelta(days=1)).strftime('%Y-%m')
     s['expected_reports'] = expected
     s['problems'] = problems(s)

@@ -1,3 +1,4 @@
+import { dailyReportHour, PERIOD_SCHEDULE } from "@aihot/industry/reports";
 import { SITE } from "@aihot/industry/site";
 // Names, dates and grouping for daily, weekly and monthly reports.
 import type { ReportNavigationEntry, ReportKind } from "@aihot/contracts/site";
@@ -126,7 +127,14 @@ export function dateMark(kind: ReportKind, key: string): { figure: string; top: 
 }
 
 /** When each kind comes out (F10), for the masthead. */
-export const EDITION: Record<ReportKind, string> = { daily: "每天 09:00 出刊", weekly: "每周一出刊", monthly: "每月 1 日出刊" };
+export const EDITION: Record<ReportKind, string> = { daily: "每天 08:00 出刊", weekly: "每周一 08:00 出刊", monthly: "每月 1 日 08:00 出刊" };
+
+export function editionLabel(kind: ReportKind, key: string): string {
+  if (kind === "daily") return `每天 ${pad(dailyReportHour(key))}:00 出刊`;
+  if (kind === "weekly" && key < PERIOD_SCHEDULE.weeklyEffectiveKey) return "每周一出刊";
+  if (kind === "monthly" && key < PERIOD_SCHEDULE.monthlyEffectiveKey) return "每月 1 日出刊";
+  return EDITION[kind];
+}
 
 /** The masthead's figures, in the order a reader wants them; zero model releases is left out. */
 const METRICS: Array<[key: string, unit: string]> = [
