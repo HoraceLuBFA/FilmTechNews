@@ -686,3 +686,16 @@ API 与 worker 分别更新为 filmtechnews-selection60-api:20261012、filmtechn
 类型检查、生产构建、34 项前端测试、247 项新空库后端测试、本地与公网各 67 项 smoke 通过。原生视觉受本会话已确认的捕捉权限拒绝限制，未计为通过。以现场 web 镜像为基底，无网络构建只覆盖该格式文件与网页构建；候选实际 node 用户静态资源预检、文件哈希及私有文件排除通过，仅更新 web 为 filmtechnews-masthead-web:20261014。API、worker、数据库身份不变，环境与 HostConfig 哈希保持，没有重建报刊、迁移或触发维护模型调用。
 
 本机证据为 .data/verification/daily-masthead-0800-20261014/，云端为 .data/daily-masthead-0800-20261014/，保留源码和数据库只读基线、候选检查、22 期页面检查及 release.json。回退时核对后续变化，在现场 Compose 层追加本轮 rollback.compose.yml，只恢复 web 及对应格式文件，不回退 API、worker、数据库、08:00 定时或旧刊冻结设置。
+
+
+## 2026-10-17 监工报刊误报修复
+
+10 月 17 日日报已在北京时间 08:00:37 生成，后续修订为 14 项内容、7 个来源。17:16:05，正常小时补刊更新了 10 月 16 日日报；原监工按 generated_at 每类只取一份，旧刊较晚修订后覆盖今日日报的监控结果，18:05 起小时记录误报“日报未按期生成”。网站公开读取层按刊期排序，今日日报页面与公开 API 一直存在。
+
+scripts/filmtech-watchdog.py 的报刊卡片改为按 kind、key 倒序选择最新刊期；逾期告警改为将当前应出刊期作为 JSON 参数交给 psql，以 kind、key 的 EXISTS 结果 report_presence 判断，独立于卡片、旧刊修订时间和未来刊期。保留原一小时宽限、日报周报月报检查时点、零条目有效刊及旧快照读取兼容。SQL 经 stdin 传入，使用 psql 的字面量引用与 ON_ERROR_STOP，子进程明确 UTF-8，兼容服务器 Python 3.6 的 ASCII 默认环境。
+
+新增 tests/watchdog-reports.test.ts，在隔离 PostgreSQL 中执行监工的真实 SQL，覆盖三类旧刊晚修订、空刊、未来刊期存在和应出刊期真实缺失；tests/watchdog_test.py 验证告警规则、08:59/09:00 宽限及 UTF-8 子进程输入输出。前者随 npm test 执行，后者已加入现有 GitHub Check 工作流。250 项后端与桥接测试、34 项前端测试、27 项本机与云端监工测试、类型检查、生产构建、本地和公网各 67 项 smoke 通过。云端候选预检还发现并修正旧 Python 测试夹具与 ASCII SQL 输入兼容问题，失败均发生在正式脚本替换之前。
+
+北京时间 22:13:11 原子替换主机监工脚本和对应 Python 测试，22:13:41 既有定时器自动采样返回 status=ok、problems=[]、report_presence.daily=true，日报卡片为 2026-10-17、14 项。采样、小时、三小时 timer 均保持 active；容器身份、镜像、环境与 HostConfig、完整报刊及旧修订、冻结保护和历史检查记录逐项未变。维护未重启应用、调整模型与预算、重建报刊或主动触发模型请求。历史异常记录保留，后续小时和三小时记录由原定时任务自然追加。
+
+本机证据为 .data/verification/watchdog-editions-20261017/，云端恢复入口为 .data/watchdog-editions-20261017/，含 original/、candidate/、deployment.json、verification.json 和报刊只读基线。回退前核对后续变化，仅恢复 original/scripts/filmtech-watchdog.py 及对应测试，不恢复 state.json、历史报刊、数据库或容器。回退旧脚本会重新引入旧刊修订误报，因此仅在确有新故障时采用。GitHub 远端本次返回账号暂停的 HTTP 403，无法同步或启动远端 CI；以上为本机与腾讯云实际验收结果。

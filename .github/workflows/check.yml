@@ -54,6 +54,8 @@ jobs:
         run: node apps/web/static-assets.ts
       - name: Web tests
         run: node --test apps/web/tests/*.test.ts
+      - name: Watchdog rules
+        run: python3 -m unittest discover -s tests -p 'watchdog_test.py'
 
       - name: Migrate and seed topics
         run: |

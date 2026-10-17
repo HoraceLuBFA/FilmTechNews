@@ -1,9 +1,14 @@
 """Monitoring rules use fixed snapshots; no network, database or mail is contacted."""
 import importlib.util
+import datetime as dt
+import io
+import json
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import subprocess
+import sys
+import urllib.error
 
 spec = importlib.util.spec_from_file_location('watchdog', Path(__file__).resolve().parents[1] / 'scripts/filmtech-watchdog.py')
 watchdog = importlib.util.module_from_spec(spec)
@@ -19,6 +24,11 @@ class WatchdogTests(unittest.TestCase):
 
     def test_hourly_wait_is_not_a_failure(self):
         self.assertEqual(watchdog.problems(self.sample), [])
+
+    def test_subprocess_stdin_and_output_preserve_chinese_text(self):
+        result = watchdog.run([sys.executable, '-c', 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())'], input='日报与月报')
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '日报与月报')
 
     def test_failed_material_remains_reported_while_other_work_continues(self):
         self.sample['queue'] = {'pending': 100, 'failed': 1}
@@ -90,6 +100,52 @@ class WatchdogTests(unittest.TestCase):
         self.sample['expected_reports'] = {'daily': '2026-10-01'}
         self.sample['reports'] = [{'kind': 'daily', 'key': '2026-10-01', 'items': 0}]
         self.assertEqual(watchdog.problems(self.sample), [])
+
+    def test_exact_edition_presence_is_independent_of_the_latest_report_card(self):
+        for kind, key in [('daily', '2026-10-17'), ('weekly', '2026-W42'), ('monthly', '2026-10')]:
+            with self.subTest(kind=kind):
+                self.sample['expected_reports'] = {kind: key}
+                self.sample['reports'] = [{'kind': kind, 'key': 'another-edition', 'items': 0}]
+                self.sample['report_presence'] = {kind: True}
+                self.assertEqual(watchdog.problems(self.sample), [])
+
+    def test_missing_exact_edition_still_alerts_regardless_of_report_cards(self):
+        for kind, label in [('daily', '日报'), ('weekly', '周报'), ('monthly', '月报')]:
+            with self.subTest(kind=kind):
+                self.sample['expected_reports'] = {kind: 'due-edition'}
+                self.sample['reports'] = [{'kind': kind, 'key': 'due-edition', 'items': 5}]
+                for presence in [{kind: False}, {}]:
+                    self.sample['report_presence'] = presence
+                    self.assertEqual(watchdog.problems(self.sample), [label + '未按期生成'])
+
+    def test_snapshot_passes_due_editions_to_psql_and_preserves_the_grace_period(self):
+        def run(command, **kwargs):
+            output = 'true' if 'inspect' in command else 'active'
+            if 'printenv' in command: output = '40\n2'
+            if 'psql' in command:
+                expected = json.loads(next(v.split('=', 1)[1] for v in command if v.startswith('expected_reports=')))
+                self.assertEqual(kwargs['input'], watchdog.SQL)
+                self.assertIn('-i', command)
+                self.assertIn('ON_ERROR_STOP=1', command)
+                self.assertEqual(expected, due)
+                sample = dict(self.sample, report_presence={kind: True for kind in expected})
+                sample.pop('expected_reports')
+                output = json.dumps(sample)
+            return subprocess.CompletedProcess(command, 0, output, '')
+
+        def urlopen(url, **kwargs):
+            if '/log/' in url:
+                error = urllib.error.HTTPError(url, 401, 'protected', {}, io.BytesIO())
+                error.close()
+                raise error
+            response = MagicMock(); response.__enter__.return_value.status = 200
+            return response
+
+        for hour, minute, due in [(8, 59, {}), (9, 0, {'daily': '2027-02-01', 'weekly': '2027-W04', 'monthly': '2027-01'})]:
+            with self.subTest(hour=hour, minute=minute), patch.object(watchdog, 'run', side_effect=run), patch.object(watchdog.urllib.request, 'urlopen', side_effect=urlopen):
+                sample = watchdog.snapshot(dt.datetime(2027, 2, 1, hour, minute, tzinfo=dt.timezone(dt.timedelta(hours=8))))
+                self.assertEqual(sample['expected_reports'], due)
+                self.assertEqual(sample['status'], 'ok')
 
     def test_missing_report_and_stale_heartbeat_are_reported(self):
         self.sample['expected_reports'] = {'daily': '2026-10-01'}

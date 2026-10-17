@@ -12,7 +12,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 SQL = """
-WITH g AS (SELECT value FROM settings WHERE key='llm_budget_grace'),
+WITH expected AS (SELECT * FROM jsonb_each_text(:'expected_reports'::jsonb)),
+g AS (SELECT value FROM settings WHERE key='llm_budget_grace'),
 usage AS (SELECT count(*) FILTER(WHERE a.id>coalesce((SELECT (value->>'baselineMaxId')::bigint FROM g),0)) AS day,
  count(*) FILTER(WHERE a.started_at>now()-interval '1 hour' AND a.status<>'failed') AS hour,
  count(*) FILTER(WHERE a.started_at>now()-interval '1 hour' AND a.status<>'failed' AND left(r.purpose,7)<>'report_') AS content_hour,
@@ -73,15 +74,17 @@ SELECT jsonb_build_object(
  'public_changed_hour',(SELECT count(*) FROM public WHERE updated_at>now()-interval '1 hour'),
  'sources',(SELECT count(*) FROM sources WHERE enabled),
  'failing_sources',(SELECT count(*) FROM sources WHERE enabled AND fail_count>=3),
+ 'report_presence',(SELECT coalesce(jsonb_object_agg(e.key,
+   EXISTS(SELECT 1 FROM reports r WHERE r.kind=e.key AND r.key=e.value)),'{}'::jsonb) FROM expected e),
  'reports',(SELECT jsonb_agg(to_jsonb(r)) FROM (SELECT DISTINCT ON(kind) kind,key,generated_at,
  CASE WHEN kind='daily' THEN coalesce((content->'metrics'->>'totalEvents')::int,0)
  ELSE coalesce((content->'metrics'->>'totalStories')::int,0) END AS items
- FROM reports ORDER BY kind,generated_at DESC) r));
+ FROM reports ORDER BY kind,key DESC) r));
 """
 
 def run(command, **kwargs):
     return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True, timeout=kwargs.pop('timeout', 20), **kwargs)
+                          universal_newlines=True, encoding='utf-8', timeout=kwargs.pop('timeout', 20), **kwargs)
 
 def send_email(config, subject, text):
     try:
@@ -120,7 +123,10 @@ def problems(s):
             found.append('正文提取任务超过九十五分钟未推进')
     if s['failing_sources']: found.append('有启用来源连续采集失败三次以上')
     for kind, key in s['expected_reports'].items():
-        if not any(r['kind'] == kind and r['key'] == key for r in s.get('reports') or []):
+        # Exact edition existence is independent of the latest card or an older issue's revision.
+        present = s['report_presence'].get(kind, False) if 'report_presence' in s else any(
+            r['kind'] == kind and r['key'] == key for r in s.get('reports') or [])
+        if not present:
             found.append({'daily': '日报', 'weekly': '周报', 'monthly': '月报'}[kind] + '未按期生成')
     return found
 
@@ -172,10 +178,6 @@ def snapshot(now):
         with urllib.request.urlopen('https://filmtech.lumenghe.com/log/status.json', timeout=5): s['log_protected'] = False
     except urllib.error.HTTPError as error: s['log_protected'] = error.code == 401
     except Exception: s['log_protected'] = False
-    r = run(['docker', 'exec', 'filmtechnews-db-1', 'psql', '-X', '-qAt', '-U', 'aihot', '-d', 'aihot', '-c', SQL])
-    if r.returncode == 0:
-        try: s.update(json.loads(r.stdout)); s['db_ok'] = True
-        except ValueError: pass
     expected = {}
     daily_hour = 8 if now.date().isoformat() >= '2026-10-15' else 9
     if now.hour >= daily_hour + 1: expected['daily'] = now.date().isoformat()
@@ -187,6 +189,12 @@ def snapshot(now):
     if now.day == 1 and (now.hour, now.minute) >= month_deadline:
         expected['monthly'] = (now.date().replace(day=1) - dt.timedelta(days=1)).strftime('%Y-%m')
     s['expected_reports'] = expected
+    # psql quotes the JSON variable as a SQL literal; stdin enables its variable substitution.
+    r = run(['docker', 'exec', '-i', 'filmtechnews-db-1', 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1',
+             '-v', 'expected_reports=' + json.dumps(expected), '-U', 'aihot', '-d', 'aihot'], input=SQL)
+    if r.returncode == 0:
+        try: s.update(json.loads(r.stdout)); s['db_ok'] = True
+        except ValueError: pass
     s['problems'] = problems(s)
     s['status'] = 'attention' if s['problems'] else 'ok'
     s['processing'] = processing_status(s)
