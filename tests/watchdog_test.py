@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import subprocess
 import sys
+import tempfile
 import urllib.error
 
 spec = importlib.util.spec_from_file_location('watchdog', Path(__file__).resolve().parents[1] / 'scripts/filmtech-watchdog.py')
@@ -29,6 +30,40 @@ class WatchdogTests(unittest.TestCase):
         result = watchdog.run([sys.executable, '-c', 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())'], input='日报与月报')
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '日报与月报')
+
+    def test_repair_mail_delegation_requires_a_fresh_heartbeat_and_whitelists_output(self):
+        now = dt.datetime(2026, 10, 18, 4, 0, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            config = {'repair_enabled': True, 'directory': directory}
+            data = {'enabled': True, 'checkedAt': '2026-10-18T03:59:30.000Z', 'stage': 'diagnosing', 'secret': 'must-not-publish'}
+            Path(directory, 'repair-public.json').write_text(json.dumps(data), encoding='utf-8')
+            summary, delegated = watchdog.repair_summary(config, now)
+            self.assertTrue(delegated)
+            self.assertNotIn('secret', summary)
+            self.assertFalse(watchdog.repair_summary(config, now + dt.timedelta(minutes=16))[1])
+            self.assertEqual(watchdog.repair_summary(dict(config, repair_enabled=False), now), (None, False))
+            Path(directory, 'repair-public.json').write_text('broken', encoding='utf-8')
+            self.assertEqual(watchdog.repair_summary(config, now), (None, False))
+
+    def test_watchdog_main_suppresses_duplicate_mail_but_falls_back_when_repair_stalls(self):
+        real_path = Path
+        for fresh in [True, False]:
+            with self.subTest(fresh=fresh), tempfile.TemporaryDirectory() as directory:
+                root = real_path(directory)
+                stamp = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=0 if fresh else 20)
+                config = {'directory': directory, 'public_directory': str(root / 'public'), 'recipient': 'test@example.invalid',
+                          'log_url': 'https://example.invalid/log/', 'repair_enabled': True}
+                (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+                (root / 'repair-public.json').write_text(json.dumps({'enabled': True, 'checkedAt': stamp.strftime('%Y-%m-%dT%H:%M:%S.000Z')}), encoding='utf-8')
+                (root / 'state.json').write_text(json.dumps({'history': [], 'alerts': {'日报未按期生成': {'seen': 2, 'last_seen': 0, 'sent': 0}}}), encoding='utf-8')
+                sample = dict(self.sample, at=stamp.isoformat(), problems=['日报未按期生成'], status='attention')
+                def location(name): return root / 'config.json' if str(name) == '/etc/filmtech-watchdog.json' else real_path(name)
+                with patch.object(watchdog, 'Path', side_effect=location), patch.object(watchdog, 'snapshot', return_value=sample), patch.object(watchdog, 'send_email', return_value=True) as mail, patch.object(sys, 'argv', ['watchdog', '--mode', 'sample']):
+                    self.assertEqual(watchdog.main(), 0)
+                    self.assertEqual(mail.call_count, 0 if fresh else 1)
+                    if not fresh:
+                        self.assertIn('具体异常', mail.call_args[0][2])
+                        self.assertIn('兜底', mail.call_args[0][2])
 
     def test_failed_material_remains_reported_while_other_work_continues(self):
         self.sample['queue'] = {'pending': 100, 'failed': 1}

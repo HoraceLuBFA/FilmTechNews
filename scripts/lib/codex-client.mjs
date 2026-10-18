@@ -12,14 +12,15 @@ export class CodexOutcomeError extends Error {
 }
 
 // Use the official CLI's managed login; never read, copy or implement OAuth tokens here.
-export async function codexCompletion(messages, { model, timeoutMs = 110_000, binary = 'codex' } = {}) {
+export async function codexCompletion(messages, { model, timeoutMs = 110_000, binary = 'codex', reasoningEffort = 'medium' } = {}) {
   if (!model || !Array.isArray(messages) || messages.some(m => !['system', 'user'].includes(m.role) || typeof m.content !== 'string')) {
     throw new Error('Only system/user text messages and an explicit model are supported');
   }
+  if (!['low', 'medium', 'high', 'xhigh', 'max'].includes(reasoningEffort)) throw new Error('Unsupported reasoning effort');
   const cwd = await mkdtemp(join(tmpdir(), 'filmtech-codex-'));
   const args = ['exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check', '--json', '-s', 'read-only', '-C', cwd, '-m', model];
   const config = {
-    model_reasoning_effort: 'medium', project_doc_max_bytes: 0, web_search: 'disabled',
+    model_reasoning_effort: reasoningEffort, project_doc_max_bytes: 0, web_search: 'disabled',
     'features.shell_tool': false, 'features.unified_exec': false, 'features.shell_snapshot': false,
     'features.apps': false, 'features.plugins': false, 'features.hooks': false, 'features.memories': false,
     'features.multi_agent': false, 'features.browser_use': false, 'features.computer_use': false,
@@ -37,6 +38,7 @@ export async function codexCompletion(messages, { model, timeoutMs = 110_000, bi
   try {
     return await new Promise((resolve, reject) => {
       const child = spawn(binary, args, { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+      child.stdout.setEncoding('utf8');
       let stdout = '', overflow = false, timedOut = false;
       const kill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
       const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);

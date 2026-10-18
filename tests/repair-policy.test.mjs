@@ -1,0 +1,133 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp,writeFile,mkdir,symlink,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { RepairController } from '../scripts/filmtech-repair.mjs';
+import { validatePlan,editableFile,readableFile,redact,mailFor,repaired,currentIssues,sha256 } from '../scripts/lib/repair-policy.mjs';
+import { sourceFile,atomicJson,readJson,command } from '../scripts/lib/repair-host.mjs';
+
+const plan=(overrides={})=>({decision:'repair',diagnosis:'具体故障及证据',actions:[{type:'generate_report',target:'daily:2026-10-18'}],files:[],readFiles:[],...overrides});
+test('host output preserves UTF-8 characters split across stream chunks',async()=>{
+  const script=`const b=Buffer.from(JSON.stringify({text:'日报修复完成'}));let n=0;const step=()=>{if(n<b.length){process.stdout.write(b.subarray(n,n+1));n++;setTimeout(step,1);}};step();`;
+  assert.equal(JSON.parse((await command([process.execPath,'-e',script])).stdout).text,'日报修复完成');
+});
+function harness(options={}) {
+  let now=Date.now(),healthy=options.healthy??false;
+  const seen={plans:0,operations:0,rollbacks:0,smokes:0,mails:[],states:[],codes:0};
+  const snapshot=()=>({guard:{at:new Date(now).toISOString(),services:{api:true,worker:true,db:true,codex:true},db_ok:true,http_ok:true,log_protected:true,
+    expected_reports:{daily:'2026-10-18'},report_presence:{daily:healthy},problems:healthy?[]:['日报未按期生成']},
+    latest:{at:new Date(now).toISOString(),problems:healthy?[]:['日报未按期生成']}});
+  const io={now:()=>now,sleep:async ms=>{now+=ms;},doctor:async()=>snapshot(),diagnostics:async()=>({}),source:async file=>({path:file,sha256:'a'.repeat(64),content:'source'}),
+    editions:async()=>healthy,smoke:async()=>{seen.smokes++;if(options.smokeFails)throw Error('public check failed');},
+    save:async state=>{seen.states.push(structuredClone(state));},accept:async()=>{},rollback:async()=>{seen.rollbacks++;},
+    plan:async()=>{seen.plans++;if(options.modelFails)throw Error('outcome unknown');return validatePlan(options.plan??plan());},
+    operation:async()=>{seen.operations++;if(!options.neverRecovers)healthy=true;},code:async()=>{seen.codes++;if(!options.neverRecovers)healthy=true;},
+    mail:async message=>{seen.mails.push(message);if(options.mailFails&&seen.mails.length===1)throw Error('SMTP unavailable');return true;}};
+  const controller=new RepairController({notifySuccess:true,logUrl:'https://example.invalid/log/'},io);
+  return {controller,seen,io,advance:ms=>{now+=ms;},setHealthy:v=>{healthy=v;},snapshot};
+}
+async function confirmed(h) { await h.controller.tick();h.advance(120_000);await h.controller.tick(); }
+
+test('healthy site and short transient faults do not invoke a model or send mail',async()=>{
+  const h=harness({healthy:true});await h.controller.tick();assert.equal(h.seen.plans,0);
+  h.setHealthy(false);await h.controller.tick();h.advance(120_000);h.setHealthy(true);await h.controller.tick();
+  assert.equal(h.seen.plans,0);assert.equal(h.seen.mails.length,0);
+});
+test('persistent incident gets one receipt-backed proposal, action, independent checks and one result mail',async()=>{
+  const h=harness();await confirmed(h);
+  assert.equal(h.controller.state.active.stage,'recovered');assert.equal(h.seen.plans,1);assert.equal(h.seen.operations,1);
+  assert.equal(h.seen.smokes,1);assert.equal(h.seen.mails.length,1);assert.match(h.seen.mails[0].text,/具体异常/);
+  await h.controller.tick();await h.controller.tick();assert.equal(h.seen.plans,1);assert.equal(h.seen.mails.length,1);
+});
+test('unknown model outcome escalates and is not resent by future timer ticks',async()=>{
+  const h=harness({modelFails:true});await confirmed(h);h.advance(3600_000);await h.controller.tick();
+  assert.equal(h.controller.state.active.stage,'escalated');assert.equal(h.seen.plans,1);assert.equal(h.seen.operations,0);assert.equal(h.seen.mails.length,1);
+});
+test('new faults and six-hour reminders remain visible while an older incident is escalated',async()=>{
+  const h=harness({modelFails:true});await confirmed(h);const base=h.io.doctor;
+  h.io.doctor=async()=>{const s=await base();s.guard.problems.push('来源调度超过十五分钟未成功');return s;};
+  await h.controller.tick();assert.equal(h.seen.mails.length,2);assert.match(h.seen.mails[1].text,/新增监工异常/);
+  await h.controller.tick();assert.equal(h.seen.mails.length,2);
+  h.advance(21600_000);await h.controller.tick();assert.equal(h.seen.mails.length,3);assert.equal(h.seen.plans,1);
+});
+test('failed remediation stops after two rounds and reports actual attempts',async()=>{
+  const h=harness({neverRecovers:true});await confirmed(h);
+  assert.equal(h.seen.plans,2);assert.equal(h.seen.operations,2);assert.equal(h.controller.state.active.stage,'escalated');
+  assert.equal(h.seen.mails.length,1);assert.match(h.seen.mails[0].text,/上限/);
+});
+test('later recovery closes an escalated incident without falsely claiming that automation repaired it',async()=>{
+  const h=harness({neverRecovers:true});await confirmed(h);h.setHealthy(true);await h.controller.tick();h.advance(60_000);await h.controller.tick();
+  assert.equal(h.controller.state.active,null);assert.equal(h.controller.state.history.at(-1).stage,'recovered');
+  assert.equal(h.controller.state.history.at(-1).autoFailed,true);
+  assert.equal(h.seen.mails.length,2);assert.match(h.seen.mails[1].subject,/运行已恢复/);assert.match(h.seen.mails[1].text,/未归因/);
+});
+test('a claimed code fix is rolled back if public verification fails',async()=>{
+  const h=harness({smokeFails:true,plan:plan({actions:[],files:[{path:'scripts/filmtech-watchdog.py',sha256:'a'.repeat(64),content:'fixed'}]})});
+  await confirmed(h);assert.equal(h.seen.codes,1);assert.equal(h.seen.rollbacks,1);assert.equal(h.controller.state.active.stage,'escalated');
+  assert.match(h.seen.mails[0].text,/回退/);
+});
+test('unfinished repair after process restart escalates without another model call',async()=>{
+  const h=harness();await h.controller.tick();Object.assign(h.controller.state.active,{stage:'deploying',mutated:true,calls:1});
+  await h.controller.tick();assert.equal(h.seen.plans,0);assert.equal(h.seen.rollbacks,1);assert.equal(h.controller.state.active.stage,'escalated');
+});
+test('SMTP failure retries the same result and does not repeat a repair',async()=>{
+  const h=harness({modelFails:true,mailFails:true});await confirmed(h);assert.equal(h.seen.mails.length,1);
+  h.advance(301_000);await h.controller.tick();assert.equal(h.seen.mails.length,2);assert.equal(h.seen.mails[0].id,h.seen.mails[1].id);
+  await h.controller.tick();assert.equal(h.seen.mails.length,2);assert.equal(h.seen.plans,1);
+});
+test('daily incident cap and consecutive-failure breaker prevent new model requests',async()=>{
+  for(const yesterday of [false,true]){
+    const h=harness();await h.controller.tick();h.advance(120_000);
+    const date=new Date(h.io.now()-(yesterday?86400_000:0)).toISOString();
+    h.controller.state.history=Array.from({length:3},()=>({startedAt:new Date(Date.parse(date)-86400_000).toISOString(),attemptedAt:date,stage:yesterday?'recovered':'escalated',autoFailed:yesterday}));
+    await h.controller.tick();assert.equal(h.seen.plans,0);assert.equal(h.controller.state.active.stage,'escalated');
+    assert.match(h.controller.state.active.result,yesterday?/熔断/:/每日/);
+  }
+});
+test('data-protection or unavailable receipt database escalates without a paid call',async()=>{
+  for(const field of ['db_ok','log_protected']){
+    const h=harness(),base=h.io.doctor;h.io.doctor=async()=>{const s=await base();s.guard[field]=false;return s;};
+    await confirmed(h);assert.equal(h.seen.plans,0);assert.equal(h.controller.state.active.stage,'escalated');
+  }
+});
+test('an unavailable independent checker cannot refresh a heartbeat forever without raising an incident',async()=>{
+  const h=harness();h.io.doctor=async()=>{throw Error('checker unavailable');};
+  await confirmed(h);assert.equal(h.seen.plans,0);assert.equal(h.controller.state.active.stage,'escalated');
+  assert.match(h.seen.mails[0].text,/独立监工检查执行失败/);
+});
+test('code and action proposals cannot cross protected boundaries or mix mutation modes',()=>{
+  for(const file of ['../.env','/etc/passwd','apps/api/src/../../.env','scripts/filmtech-repair.mjs','packages/backend/src/providers/receipts.ts','industry/selection.ts','tests/report-candidates.test.ts','deploy/tencent.compose.yml']){
+    assert.equal(editableFile(file),false,file);
+    assert.throws(()=>validatePlan(plan({actions:[],files:[{path:file,sha256:'a'.repeat(64),content:'x'}]})));
+  }
+  assert.equal(readableFile('scripts/../.env'),false);assert.equal(editableFile('packages/backend/src/reports/compose.ts'),true);
+  assert.throws(()=>validatePlan(plan({actions:[{type:'shell',target:'rm -rf /'}]})));
+  assert.throws(()=>validatePlan(plan({actions:[{type:'start_service',target:'other-project'}]})));
+  assert.throws(()=>validatePlan(plan({files:[{path:'scripts/filmtech-watchdog.py',sha256:'a'.repeat(64),content:'x'}]})));
+  assert.throws(()=>validatePlan(plan({decision:'inspect'})));
+});
+test('a calendar rollover cannot hide an unresolved original edition',()=>{
+  const h=harness({healthy:true}),s=h.snapshot();
+  assert.equal(repaired(s.guard,s.latest,{expected_reports:{daily:'2026-10-17'}}),false);
+  assert.equal(repaired(s.guard,s.latest,{expected_reports:{daily:'2026-10-17'},originalEditionsPresent:true}),true);
+  s.guard.problems=['真实故障'];s.latest.problems=[];assert.deepEqual(currentIssues(s.guard,s.latest),['真实故障']);
+});
+test('source inspection rejects symlink leaves and ancestors; concurrent state writes remain valid',async()=>{
+  const root=await mkdtemp(path.join(tmpdir(),'filmtech-repair-policy-'));
+  try{
+    await mkdir(path.join(root,'scripts'));await writeFile(path.join(root,'scripts','fixture.mjs'),'export const v=1;');
+    assert.equal((await sourceFile(root,'scripts/fixture.mjs')).sha256,sha256('export const v=1;'));
+    await symlink('/etc/passwd',path.join(root,'scripts','linked.mjs'));await assert.rejects(sourceFile(root,'scripts/linked.mjs'),/unsafe/);
+    await mkdir(path.join(root,'outside'));await writeFile(path.join(root,'outside/linked.mjs'),'fixture');
+    await symlink(path.join(root,'outside'),path.join(root,'apps'));await assert.rejects(sourceFile(root,'apps/linked.mjs'),/symlinked/);
+    const state=path.join(root,'state.json');await Promise.all(Array.from({length:25},(_,n)=>atomicJson(state,{n})));
+    assert.equal((await readJson(state)).n,24);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+test('notification names the real issue and redacts sensitive error fragments',()=>{
+  const text=redact('Bearer abcdefg password=secret123 https://user:pass@example.invalid/ 10.2.3.4 reader@example.invalid');
+  for(const value of ['abcdefg','secret123','user:pass','10.2.3.4','reader@example.invalid'])assert.ok(!text.includes(value));
+  const mail=mailFor({id:'fixture',stage:'escalated',issues:['日报未按期生成'],startedAt:'test',actions:['generate_report:daily:2026-10-18'],checks:['报刊仍不存在']},'https://example.invalid/log/');
+  assert.match(mail.text,/日报未按期生成/);assert.match(mail.text,/报刊仍不存在/);assert.match(mail.subject,/需人工处理/);
+});

@@ -207,13 +207,35 @@ def atomic(path, value, mode):
     os.replace(str(temporary), str(path))
 
 def alert_body(sample, issues, log_url):
-    lines = [sample['at']] + issues
+    lines = [sample['at'], '具体异常：'] + issues
+    lines.extend(['', '现场状态：', '服务：' + '；'.join(name + (' 正常' if ok else ' 不可用') for name, ok in sample.get('services', {}).items())])
+    queue, usage = sample.get('queue', {}), sample.get('usage', {})
+    lines.extend(['队列：待处理 {}，失败 {}，暂缓 {}'.format(queue.get('pending', 0), queue.get('failed', 0), queue.get('paused', 0)),
+                  '本小时模型：失败 {}，结果未知 {}，超过十分钟未返回 {}'.format(usage.get('failed_hour', 0), usage.get('unknown_hour', 0), usage.get('stale_calls', 0)),
+                  '启用信源连续失败：{} 个'.format(sample.get('failing_sources', 0)),
+                  '应出刊期：' + json.dumps(sample.get('expected_reports', {}), ensure_ascii=False),
+                  '刊期存在性：' + json.dumps(sample.get('report_presence', {}), ensure_ascii=False)])
     for item in sample.get('processing_items', []):
         if item.get('state') == 'paused':
             lines.extend(['暂缓文章：' + item['title'], '原因：' + (item.get('reason') or '循环保护'),
                           '下一步：' + item['next_action'],
                           '文章：https://filmtech.lumenghe.com/items/' + item['id']])
     return '\n'.join(lines + ['查看：' + log_url])
+
+def repair_summary(config, now):
+    """Only a live controller may take over mail; stale/broken automation falls back to this monitor."""
+    if not config.get('repair_enabled'): return None, False
+    try:
+        data = json.loads((Path(config['directory']) / 'repair-public.json').read_text(encoding='utf-8'))
+        stamp = data['checkedAt']
+        if not isinstance(stamp, str) or not stamp.endswith('Z'): return None, False
+        checked = dt.datetime.strptime(stamp[:19], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=dt.timezone.utc)
+        active = data.get('enabled') is True and -60 <= (now - checked).total_seconds() <= 900
+        fields = ['enabled','model','effort','checkedAt','stage','detail','incidentId','startedAt','finishedAt','result','calls','rounds','mailPending','mailFailed','mailOk']
+        summary = {k: data[k] for k in fields if k in data}
+        summary['available'] = active
+        return summary, active
+    except (OSError, ValueError, KeyError, TypeError): return None, False
 
 def main():
     parser = argparse.ArgumentParser()
@@ -235,13 +257,16 @@ def main():
                  'db_ok': False, 'problems': ['监工采样超时或运行工具不可用']}
             s['processing'] = processing_status(s)
         due = []
+        repair, delegated = repair_summary(config, now)
         for issue in s['problems']:
             alert = state['alerts'].setdefault(issue, {'seen': 0, 'last_seen': 0, 'sent': 0})
             if stamp - alert['last_seen'] >= 120: alert['seen'] += 1; alert['last_seen'] = stamp
             if alert['seen'] >= 2 and stamp - alert['sent'] >= 21600:
                 due.append(issue)
-        if due:
-            ok = send_email(config, '[FilmTechNews] 运行异常', alert_body(s, due, config['log_url']))
+        if due and not delegated:
+            body = alert_body(s, due, config['log_url'])
+            if config.get('repair_enabled'): body += '\n自动修复通道不可用或超过十五分钟未刷新，本邮件由独立监工兜底发送。'
+            ok = send_email(config, '[FilmTechNews] 运行异常', body)
             state['mail_ok'] = ok; state['mail_at'] = s['at']
             if ok:
                 for issue in due: state['alerts'][issue]['sent'] = stamp
@@ -250,7 +275,7 @@ def main():
             if issue not in s['problems']:
                 alert = state['alerts'].pop(issue)
                 if alert['sent']: recovered.append(issue)
-        if recovered:
+        if recovered and not delegated:
             state['mail_ok'] = send_email(config, '[FilmTechNews] 运行恢复', '\n'.join(recovered) + '\n以上异常已恢复。查看：' + config['log_url'])
             state['mail_at'] = s['at']
         if args.mode != 'sample':
@@ -263,8 +288,8 @@ def main():
         state['latest'] = s
         atomic(state_file, state, 0o600)
         public = Path(config['public_directory']); public.mkdir(parents=True, exist_ok=True)
-        atomic(public / 'status.json', {'latest': s, 'history': state['history'],
-               'mail': {'configured': True, 'last_ok': state.get('mail_ok'), 'at': state.get('mail_at')}}, 0o644)
+        atomic(public / 'status.json', {'latest': s, 'history': state['history'], 'repair': repair,
+               'mail': {'configured': True, 'last_ok': repair.get('mailOk') if delegated and repair.get('mailOk') is not None else state.get('mail_ok'), 'at': state.get('mail_at')}}, 0o644)
         print(json.dumps({'at': s['at'], 'mode': args.mode, 'status': s['status'], 'problem_count': len(s['problems'])}))
     return 0
 

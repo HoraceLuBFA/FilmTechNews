@@ -15,7 +15,8 @@ process.stdin.on('end', () => {
       const transport = nodemailer.createTransport({host: c.smtpHost, port: Number(c.smtpPort),
         secure: !!c.smtpSecure, auth: c.smtpUsername ? {user: c.smtpUsername, pass: c.smtpPassword} : undefined,
         tls: {rejectUnauthorized: !c.smtpIgnoreTLSError}, connectionTimeout: 10000, socketTimeout: 15000});
-      const result = await transport.sendMail({from: c.smtpFrom, to: message.to, subject: message.subject, text: message.text});
+      const messageId = typeof message.id === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(message.id) ? `<filmtech-${message.id}@filmtech.lumenghe.com>` : undefined;
+      const result = await transport.sendMail({from: c.smtpFrom, to: message.to, subject: message.subject, text: message.text, messageId});
       transport.close();
       const ok = result.accepted.length > 0 && result.rejected.length === 0;
       console.log(JSON.stringify({ok}));

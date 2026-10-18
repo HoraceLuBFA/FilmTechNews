@@ -1,0 +1,11 @@
+[Unit]
+Description=Check FilmTechNews incidents for automatic repair every minute
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=60
+AccuracySec=5s
+Unit=filmtech-repair.service
+
+[Install]
+WantedBy=timers.target
