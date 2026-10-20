@@ -144,13 +144,40 @@ export class RepairController {
       // An earlier process died. Never repeat a possibly paid call or resume an unverified deployment blindly.
       return this.finish(false,'上一次修复进程中断，已检查回退；模型未知结果不自动重发');
     }
+    // Receipt recovery already owns cooldown, revision, healthy-traffic and retry gates.
+    // Keep that fixed path available even when the diagnosis model itself failed.
+    if (this.io.recover && i && ['observing','escalated'].includes(i.stage)
+        && this.io.now()-i.firstSeen>=120_000 && snapshot.guard.db_ok && snapshot.guard.log_protected===true
+        && snapshot.guard.queue?.failed>0 && this.io.now()-(this.state.receiptRecovery?.attemptedAt??0)>=600_000) {
+      this.state.receiptRecovery={attemptedAt:this.io.now()}; await this.persist();
+      i.expectedReports??=snapshot.guard.expected_reports??{};
+      if(i.stage==='escalated')i.detail='模型诊断已停止；既有回执恢复规则继续按冷却期受限检查';
+      try {
+        const result=await this.io.recover();
+        this.state.receiptRecovery.result=result;
+        if (result.released>0) {
+          i.recoveryRequeued=(i.recoveryRequeued??0)+result.requeued;
+          i.actions.push(`既有回执恢复规则：释放 ${result.released} 个回执，重新入队 ${result.requeued} 篇；结果待独立检查`);
+        }
+      } catch (e) { this.state.receiptRecovery.error=`既有回执恢复入口失败，保留原事件与冷却期：${redact(e.message)}`; }
+      await this.persist();
+      try {
+        snapshot=await this.io.doctor();
+        issues.splice(0,issues.length,...currentIssues(snapshot.guard,snapshot.latest,this.io.now()));
+      } catch { issues.push('回执恢复后独立监工检查失败，不能确认恢复'); }
+    }
+    if(i?.stage==='observing' && i.recoveryRequeued && !issues.length) {
+      const ok=await this.verify({...snapshot.guard,expected_reports:i.expectedReports});
+      return this.finish(ok,ok?'既有回执规则恢复队列后已通过独立验收':'回执恢复后未取得持续正常证据，保留人工接管');
+    }
     if (i?.stage==='recovered') { this.state.history.push(i); this.state.active=null; i=null; }
     if (i?.stage==='escalated') {
       if (!issues.length && await this.io.editions(i.expectedReports??{})) {
         i.clearSince??=this.io.now();
         if (this.io.now()-i.clearSince>=60_000) {
-          const recovered={...i,stage:'recovered',automatic:false,escalatedAt:i.finishedAt,finishedAt:new Date(this.io.now()).toISOString(),clearedAt:new Date(this.io.now()).toISOString(),
-            detail:'独立监工已观察到恢复',result:'先前自动尝试未完成；此后已观察到持续恢复，未归因于本自动任务',checks:[...i.checks,'两次相隔一分钟的独立检查正常，原应出刊期存在']};
+          if(i.recoveryRequeued)await this.io.smoke();
+          const recovered={...i,stage:'recovered',automatic:!!i.recoveryRequeued,escalatedAt:i.finishedAt,finishedAt:new Date(this.io.now()).toISOString(),clearedAt:new Date(this.io.now()).toISOString(),
+            detail:'独立监工已观察到恢复',result:i.recoveryRequeued?'模型诊断未完成；既有回执规则恢复队列后已通过独立检查与公开网站验收':'先前自动尝试未完成；此后已观察到持续恢复，未归因于本自动任务',checks:[...i.checks,'两次相隔一分钟的独立检查正常，原应出刊期存在',...(i.recoveryRequeued?['公开网站检查通过']:[])]};
           this.state.history.push(recovered); this.state.active=null;
           if(this.config.notifySuccess)this.queueNotice(recovered);
         }
@@ -218,7 +245,10 @@ export async function main() {
         if (db && !db.State.Running) { await host.command(['docker','start','filmtechnews-db-1']); await delay(3000); return '启动本项目已停止的数据库容器：待后续健康检查确认'; }
         return null;
       },
-      plan:(...a)=>host.modelPlan(config,...a),operation:(...a)=>host.operation(config,...a),mail:m=>host.sendMail(config,m),
+      plan:(...a)=>host.modelPlan(config,...a),operation:(...a)=>host.operation(config,...a),recover:async()=>{
+        const frame=await host.operation(config,{type:'recover_receipts',target:''});
+        return frame.result;
+      },mail:m=>host.sendMail(config,m),
       record:(i,name,value)=>host.atomicJson(path.join(config.directory,'incidents',i.id,name+'.json'),value),
       code:(...a)=>applyCode(config,...a),rollback:i=>rollback(config,path.join(config.directory,'incidents',i.id)),
       accept:i=>acceptDeployment(path.join(config.directory,'incidents',i.id)),

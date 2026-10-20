@@ -116,7 +116,7 @@ async function broker(config, request, onClaim, onRecorded) {
             if (claimed || !onClaim) throw new Error('unexpected receipt claim');
             claimed = true;
             try { child.stdin.write(JSON.stringify({ event: 'result', ...await onClaim() }) + '\n'); }
-            catch { child.stdin.write('{"event":"failed"}\n'); error = new Error('repair model outcome unknown; no automatic resend'); }
+            catch (e) { child.stdin.write('{"event":"failed"}\n'); error = new Error(`repair model outcome unknown; no automatic resend; ${redact(e.message)}; diagnostic=${e.diagnostic??'unclassified'}`); }
           } else if (frame.event === 'recorded') {
             result = frame;
             onRecorded?.(frame.receiptId);

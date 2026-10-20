@@ -12,7 +12,7 @@ export const dependencyFiles = ['package.json','package-lock.json','apps/api/pac
 export async function dependencyHash(root) {
   return sha256((await Promise.all(dependencyFiles.map(async f=>f+'\n'+await readFile(path.join(root,f),'utf8')))).join('\n'));
 }
-const fingerprint = c => sha256(JSON.stringify({ env: c.Config.Env, cmd: c.Config.Cmd, entry: c.Config.Entrypoint,
+export const fingerprint = c => sha256(JSON.stringify({ env: [...c.Config.Env].sort(), cmd: c.Config.Cmd, entry: c.Config.Entrypoint,
   user: c.Config.User, workdir: c.Config.WorkingDir, host: c.HostConfig }));
 async function frozenHash() {
   return sha256(JSON.stringify(await sqlJson(`WITH frozen AS (SELECT coalesce((value->>'throughId')::bigint,0) AS n FROM settings WHERE key='reports.frozen')

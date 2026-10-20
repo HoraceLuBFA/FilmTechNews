@@ -75,6 +75,33 @@ test('manual release resumes the matching split-step article and records the ope
   assert.equal((await sql`SELECT id FROM pgboss.job WHERE data->>'articleId' = ${articleId}`).length, 1);
 });
 
+test('automatic recovery reuses an existing waiting analysis job instead of rolling back on deduplication', async () => {
+  const {articleId,id}=await lostArticle('structure_article');
+  const boss=await getBoss();
+  const job=await boss.send('content.analyze',{articleId},{singletonKey:articleId});
+  assert.ok(job);
+  assert.deepEqual(await autoReleaseUnknownReceipts(),{released:1,requeued:1});
+  const [article]=await sql`SELECT processing_state,processing_error FROM articles WHERE id=${articleId}`;
+  assert.deepEqual(article,{processing_state:'new',processing_error:null});
+  const [receipt]=await sql`SELECT status FROM receipts WHERE id=${id}`;assert.equal(receipt!.status,'failed');
+  const jobs=await sql`SELECT id FROM pgboss.job WHERE name='content.analyze' AND data->>'articleId'=${articleId}`;
+  assert.deepEqual(jobs.map(j=>j.id),[job]);
+});
+
+test('a completed or tagged analysis job cannot stand in for the missing recovery job', async () => {
+  for(const variant of ['completed','tagged']) {
+    const {articleId,id}=await lostArticle('score_article');const boss=await getBoss();
+    const data=variant==='tagged'?{articleId,attemptTag:'manual'}:{articleId};
+    const job=await boss.send('content.analyze',data,{singletonKey:articleId});assert.ok(job);
+    if(variant==='completed')await sql`UPDATE pgboss.job SET state='completed',completed_on=now() WHERE id=${job}`;
+    const send=boss.send;boss.send=async()=>null;
+    try{await assert.rejects(autoReleaseUnknownReceipts(),/receipt recovery did not enqueue/);}
+    finally{boss.send=send;}
+    const [receipt]=await sql`SELECT status FROM receipts WHERE id=${id}`;assert.equal(receipt!.status,'unknown');
+    await sql`UPDATE receipts SET status='failed' WHERE id=${id}`;
+  }
+});
+
 test('a queue write failure rolls back the receipt release and article reset together', async () => {
   const { articleId, id } = await lostArticle('score_article');
   const boss = await getBoss();

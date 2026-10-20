@@ -3,7 +3,23 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { codexCompletion } from '../scripts/lib/codex-client.mjs';
+import { codexCompletion, failureDiagnostic } from '../scripts/lib/codex-client.mjs';
+
+test('CLI failures expose only a fixed diagnostic label and preserve unknown-outcome handling', async () => {
+  const dir=await mkdtemp(join(tmpdir(),'filmtech-failure-')),binary=join(dir,'fake-codex');
+  try {
+    for (const [message,label] of [['stream disconnected before completion: error sending request','transport'],['401 Unauthorized bearer private-account-value','authentication'],['429 Too many requests','rate-limit']]) {
+      await writeFile(binary,`#!/usr/bin/env node\nprocess.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'turn.failed',error:{message:${JSON.stringify(message)}}}));process.exitCode=1;});`,{mode:0o700});
+      await assert.rejects(codexCompletion([{role:'user',content:'test'}],{model:'test-model',binary}),error=>{
+        assert.equal(error.reason,'exit');assert.equal(error.exitCode,1);assert.equal(error.diagnostic,label);
+        assert.doesNotMatch(JSON.stringify(error),/private-account-value|Bearer/i);return true;
+      });
+    }
+    await writeFile(binary,`#!/usr/bin/env node\nprocess.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'source article mentions 429 and quota'}}));process.exitCode=1;});`,{mode:0o700});
+    await assert.rejects(codexCompletion([{role:'user',content:'test'}],{model:'test-model',binary}),error=>error.diagnostic==='unclassified');
+    assert.equal(failureDiagnostic('unexpected status 503 Service Unavailable'),'upstream-server');
+  } finally {await rm(dir,{recursive:true,force:true});}
+});
 
 test('CLI adapter preserves model usage and only the final message; disables host tools', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'filmtech-adapter-test-'));

@@ -4,11 +4,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export class CodexOutcomeError extends Error {
-  constructor(reason, exitCode = null) {
+  constructor(reason, exitCode = null, diagnostic = 'unclassified') {
     super(`Codex outcome unknown (${reason}${exitCode === null ? '' : `: ${exitCode}`})`);
     this.reason = reason;
     this.exitCode = exitCode;
+    this.diagnostic = diagnostic;
   }
+}
+
+// Only fixed labels leave the adapter. Never log raw CLI diagnostics or account context.
+export function failureDiagnostic(value) {
+  if (/usage.?limit|rate.?limit|quota|too many requests|\b429\b/i.test(value)) return 'rate-limit';
+  if (/unauthori[sz]ed|\b401\b|token.*expired|refresh.*token|not logged in/i.test(value)) return 'authentication';
+  if (/model.*(?:not supported|not found|unavailable|does not exist)/i.test(value)) return 'model-unavailable';
+  if (/\b(?:500|502|503|504)\b|internal server error|service unavailable/i.test(value)) return 'upstream-server';
+  if (/stream.*disconnect|connection.*(?:reset|closed|refused)|timed? out|timeout|error sending request|TLS|websocket|dns|failed to.*connect/i.test(value)) return 'transport';
+  if (/error.*config|invalid.*config|unexpected argument|unrecognized.*(?:option|argument)/i.test(value)) return 'configuration';
+  return 'unclassified';
 }
 
 // Use the official CLI's managed login; never read, copy or implement OAuth tokens here.
@@ -39,16 +51,25 @@ export async function codexCompletion(messages, { model, timeoutMs = 110_000, bi
     return await new Promise((resolve, reject) => {
       const child = spawn(binary, args, { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       child.stdout.setEncoding('utf8');
-      let stdout = '', overflow = false, timedOut = false;
+      let stdout = '', stderr = '', overflow = false, timedOut = false;
       const kill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
       const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
       child.stdout.on('data', data => { stdout += data; if (stdout.length > 2_000_000) { overflow = true; kill(); } });
-      child.stderr.on('data', () => {}); // CLI diagnostics may include private account context.
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', data => { stderr = (stderr + data).slice(-32_000); });
       child.stdin.on('error', () => {});
       child.once('error', err => { clearTimeout(timer); reject(err); });
       child.once('close', code => {
         clearTimeout(timer);
-        if (timedOut || overflow || code !== 0) return reject(new CodexOutcomeError(timedOut ? 'timeout' : overflow ? 'output-limit' : 'exit', code));
+        const errors = stdout.split('\n').flatMap(line => {
+          try {
+            const event = JSON.parse(line);
+            return event.type === 'error' ? [String(event.message ?? '')]
+              : event.type === 'turn.failed' ? [String(event.error?.message ?? '')] : [];
+          } catch { return []; }
+        });
+        const diagnostic = failureDiagnostic(errors.join('\n') + '\n' + stderr);
+        if (timedOut || overflow || code !== 0) return reject(new CodexOutcomeError(timedOut ? 'timeout' : overflow ? 'output-limit' : 'exit', code, diagnostic));
         try {
           const events = stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
           const items = events.filter(e => e.type === 'item.completed').map(e => e.item);
@@ -57,7 +78,7 @@ export async function codexCompletion(messages, { model, timeoutMs = 110_000, bi
           const content = items.filter(i => i.type === 'agent_message').at(-1)?.text;
           if (done?.type !== 'turn.completed' || !content) throw new Error('Incomplete Codex response');
           resolve({ content, usage: done.usage ?? null });
-        } catch { reject(new CodexOutcomeError('invalid-event-stream')); }
+        } catch { reject(new CodexOutcomeError('invalid-event-stream', null, diagnostic)); }
       });
       child.stdin.end(prompt);
     });

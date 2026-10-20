@@ -116,6 +116,15 @@ async function release(id: number, error: string, actor: string, note: string, b
                               AND processing_error = ${`receipt ${id} outcome unknown`} RETURNING id`;
       if (a) {
         requeued = !!(await queueProcessing(article[1]!, { step: "analyze", db: tx }));
+        // pg-boss's short policy returns null when this article already has a waiting job.
+        // Lock the exact untagged analysis job so it cannot leave the queue before commit.
+        if (!requeued) {
+          const [waiting] = await tx`SELECT id FROM pgboss.job
+            WHERE name='content.analyze' AND singleton_key=${article[1]!} AND state IN ('created','retry')
+              AND data->>'articleId'=${article[1]!} AND NOT (data ? 'attemptTag')
+            LIMIT 1 FOR SHARE`;
+          requeued = !!waiting;
+        }
         if (!requeued) throw new Error("receipt recovery did not enqueue");
       }
     }

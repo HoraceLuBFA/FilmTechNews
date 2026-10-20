@@ -6,6 +6,15 @@ import path from 'node:path';
 import { RepairController } from '../scripts/filmtech-repair.mjs';
 import { validatePlan,editableFile,readableFile,redact,mailFor,repaired,currentIssues,sha256 } from '../scripts/lib/repair-policy.mjs';
 import { sourceFile,atomicJson,readJson,command } from '../scripts/lib/repair-host.mjs';
+import { fingerprint } from '../scripts/lib/repair-deploy.mjs';
+
+test('deployment compares environment values independently of Docker entry ordering',()=>{
+  const c={Config:{Env:['A=one','B=two'],Cmd:['node','main.ts'],Entrypoint:['node'],User:'node',WorkingDir:'/app'},HostConfig:{ReadonlyRootfs:false}};
+  const reordered=structuredClone(c);reordered.Config.Env.reverse();
+  assert.equal(fingerprint(c),fingerprint(reordered));
+  reordered.Config.Env[0]='B=changed';assert.notEqual(fingerprint(c),fingerprint(reordered));
+  const changed=structuredClone(c);changed.HostConfig.ReadonlyRootfs=true;assert.notEqual(fingerprint(c),fingerprint(changed));
+});
 
 const plan=(overrides={})=>({decision:'repair',diagnosis:'具体故障及证据',actions:[{type:'generate_report',target:'daily:2026-10-18'}],files:[],readFiles:[],...overrides});
 test('host output preserves UTF-8 characters split across stream chunks',async()=>{
@@ -43,6 +52,35 @@ test('persistent incident gets one receipt-backed proposal, action, independent 
 test('unknown model outcome escalates and is not resent by future timer ticks',async()=>{
   const h=harness({modelFails:true});await confirmed(h);h.advance(3600_000);await h.controller.tick();
   assert.equal(h.controller.state.active.stage,'escalated');assert.equal(h.seen.plans,1);assert.equal(h.seen.operations,0);assert.equal(h.seen.mails.length,1);
+});
+test('existing receipt recovery continues after an unknown diagnosis without another model call',async()=>{
+  const h=harness({modelFails:true});await confirmed(h);let scans=0;
+  const base=h.io.doctor;
+  h.io.doctor=async()=>{const s=await base();s.guard.queue={failed:s.guard.problems.length?1:0};return s;};
+  h.io.recover=async()=>{scans++;if(scans===1)return {released:0,requeued:0};h.setHealthy(true);return {released:1,requeued:1};};
+  await h.controller.tick();assert.equal(scans,1);assert.equal(h.seen.plans,1);
+  await h.controller.tick();assert.equal(scans,1,'cooldown prevents repeated scans');
+  h.advance(600_000);await h.controller.tick();assert.equal(scans,2);assert.equal(h.seen.plans,1);
+  h.advance(60_000);await h.controller.tick();
+  assert.equal(h.controller.state.active,null);assert.equal(h.controller.state.history.at(-1).automatic,true);
+  assert.equal(h.seen.smokes,1);assert.match(h.controller.state.history.at(-1).actions[0],/重新入队 1 篇/);
+});
+test('a deterministic receipt recovery before diagnosis still requires sustained and public verification',async()=>{
+  const h=harness();const base=h.io.doctor;
+  h.io.doctor=async()=>{const s=await base();s.guard.queue={failed:s.guard.problems.length?1:0};return s;};
+  h.io.recover=async()=>{h.setHealthy(true);return {released:1,requeued:1};};
+  await confirmed(h);
+  assert.equal(h.seen.plans,0);assert.equal(h.seen.smokes,1);assert.equal(h.controller.state.active.stage,'recovered');
+  assert.equal(h.controller.state.active.automatic,true);assert.equal(h.seen.mails.length,1);
+});
+test('receipt recovery requires protected healthy database access and retains cooldown on failure',async()=>{
+  for (const field of ['db_ok','log_protected',null]) {
+    const h=harness({modelFails:true});await confirmed(h);let scans=0;const base=h.io.doctor;
+    h.io.doctor=async()=>{const s=await base();s.guard.queue={failed:1};if(field)s.guard[field]=false;return s;};
+    h.io.recover=async()=>{scans++;throw Error('broker unavailable');};
+    await h.controller.tick();await h.controller.tick();assert.equal(scans,field?0:1);assert.equal(h.seen.plans,1);
+    assert.equal(h.controller.state.active.stage,'escalated');
+  }
 });
 test('new faults and six-hour reminders remain visible while an older incident is escalated',async()=>{
   const h=harness({modelFails:true});await confirmed(h);const base=h.io.doctor;
