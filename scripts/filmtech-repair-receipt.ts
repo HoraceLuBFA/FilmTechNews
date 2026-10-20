@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { paidRequest, completeReceipt } from "@aihot/backend/providers/receipts";
 import { closeDb, sql } from "@aihot/backend/db";
 import { enqueue, ensureQueue, stopBoss } from "@aihot/backend/jobs/queue";
-import { autoReleaseUnknownReceipts } from "@aihot/backend/admin/runs";
+import { autoReleaseUnknownReceipts, receiptRecoveryStatus } from "@aihot/backend/admin/runs";
 import { sweepUnprocessed } from "@aihot/backend/jobs/content";
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity })[Symbol.asyncIterator]();
@@ -36,6 +36,8 @@ try {
     const ack = await read();
     if (ack.event === "accepted") await completeReceipt(sql, result.receiptId);
     send({ event: "finished", receiptId: result.receiptId });
+  } else if (req.operation === "recovery_status") {
+    send({ event: "finished", result: await receiptRecoveryStatus() });
   } else if (req.operation === "action") {
     let result: unknown;
     if (req.type === "recover_receipts") result = await autoReleaseUnknownReceipts();

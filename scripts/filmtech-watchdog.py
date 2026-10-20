@@ -106,7 +106,7 @@ def problems(s):
     u = s['usage']
     if s['daily_limit'] != 1000: found.append('日常调用基准偏离已确认的1000次')
     if u['stale_calls']: found.append('模型请求超过十分钟仍未返回')
-    if u.get('failed_hour', 0) >= 3 or u.get('unknown_hour', 0): found.append('本小时模型调用连续失败或存在未知结果')
+    if u.get('failed_hour', 0) >= 3 or u.get('unknown_hour', 0): found.append('本小时模型调用累计失败达到三次或存在未知结果')
     if s.get('queue', {}).get('failed', 0): found.append('有失败材料尚未恢复，请检查处理队列')
     if s.get('queue', {}).get('paused', 0): found.append('有文章触发循环保护，已暂缓处理；其他新稿继续运行')
     if s['waiting'] and u['day'] >= s['daily_limit']: found.append('日常滚动额度耗尽，材料仍在等待')
@@ -157,6 +157,17 @@ def processing_status(s):
         return {'code': 'retry', 'label': '等待队列重试', 'detail': '待处理材料均处于重试等待期；采集继续运行。', 'resume_at': q.get('retry_at')}
     return {'code': 'queued', 'label': '等待队列调度', 'detail': '仍有处理额度，材料等待任务领取；部分处理中间步骤不产生模型请求。', 'resume_at': None}
 
+def service_health(s):
+    """Presentation only: a business exception does not establish that the service is down."""
+    healthy = (s.get('db_ok') is True and s.get('http_ok') is True
+               and bool(s.get('services')) and all(s['services'].values())
+               and s.get('heartbeat_age') is not None and s['heartbeat_age'] <= 180)
+    return {'code': 'healthy' if healthy else 'unavailable',
+            'label': '服务检查正常' if healthy else '服务检查未通过'}
+
+def normalized_issue(issue):
+    return '本小时模型调用累计失败达到三次或存在未知结果' if issue == '本小时模型调用连续失败或存在未知结果' else issue
+
 def snapshot(now):
     s = {'at': now.isoformat(), 'services': {}, 'http_ok': True, 'db_ok': False}
     for name in ['api', 'worker', 'web', 'db']:
@@ -198,6 +209,7 @@ def snapshot(now):
     s['problems'] = problems(s)
     s['status'] = 'attention' if s['problems'] else 'ok'
     s['processing'] = processing_status(s)
+    s['service_health'] = service_health(s)
     return s
 
 def atomic(path, value, mode):
@@ -233,6 +245,17 @@ def repair_summary(config, now):
         active = data.get('enabled') is True and -60 <= (now - checked).total_seconds() <= 900
         fields = ['enabled','model','effort','checkedAt','stage','detail','incidentId','startedAt','finishedAt','result','calls','rounds','mailPending','mailFailed','mailOk']
         summary = {k: data[k] for k in fields if k in data}
+        for name, keys in {
+            'recovery': ['pending','eligible','cooling','manual','nextEligibleAt'],
+            'diagnosis': ['state','reason'],
+            'fixedRecovery': ['state','checkedAt','nextCheckAt'],
+        }.items():
+            if isinstance(data.get(name), dict): summary[name] = {k: data[name][k] for k in keys if k in data[name]}
+        if isinstance(data.get('issues'), list): summary['issues'] = [p for p in data['issues'] if isinstance(p, str)]
+        if isinstance(data.get('events'), list):
+            keys = ['id','startedAt','finishedAt','clearedAt','stage','issues','automatic']
+            summary['events'] = [{k: event[k] for k in keys if k in event}
+                                 for event in data['events'][-40:] if isinstance(event, dict)]
         summary['available'] = active
         return summary, active
     except (OSError, ValueError, KeyError, TypeError): return None, False
@@ -256,8 +279,12 @@ def main():
             s = {'at': now.isoformat(), 'status': 'attention', 'services': {}, 'http_ok': False,
                  'db_ok': False, 'problems': ['监工采样超时或运行工具不可用']}
             s['processing'] = processing_status(s)
+            s['service_health'] = service_health(s)
         due = []
         repair, delegated = repair_summary(config, now)
+        if (delegated and repair.get('incidentId') and repair.get('stage') not in ['idle', 'recovered']
+                and set(map(normalized_issue, s['problems'])).intersection(map(normalized_issue, repair.get('issues', [])))):
+            s['incident_id'] = repair['incidentId']
         for issue in s['problems']:
             alert = state['alerts'].setdefault(issue, {'seen': 0, 'last_seen': 0, 'sent': 0})
             if stamp - alert['last_seen'] >= 120: alert['seen'] += 1; alert['last_seen'] = stamp

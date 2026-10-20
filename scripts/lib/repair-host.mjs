@@ -123,7 +123,7 @@ async function broker(config, request, onClaim, onRecorded) {
             try { validatePlan(frame.response.content); child.stdin.write('{"event":"accepted"}\n'); }
             catch { child.stdin.write('{"event":"rejected"}\n'); error = new Error('repair model returned an invalid plan'); }
           } else if (frame.event === 'finished') { result ??= frame; child.stdin.end(); }
-          else if (frame.event === 'error') { error ??= new Error(`repair broker: ${frame.kind}`); child.stdin.end(); }
+          else if (frame.event === 'error') { error ??= Object.assign(new Error(`repair broker: ${frame.kind}`),{code:frame.kind}); child.stdin.end(); }
         } catch { error ??= new Error('invalid receipt broker frame'); child.stdin.end(); }
       });
       child.once('error', e => { clearTimeout(timer); reject(e); });
@@ -136,10 +136,16 @@ async function broker(config, request, onClaim, onRecorded) {
 }
 export async function modelPlan(config, incident, evidence, files) {
   const prompt = JSON.stringify({ incident: { id: incident.id, issues: incident.issues, actions: incident.actions }, evidence, sources: files, sourceIndex: await sourceIndex(config.root) });
-  const reply = await broker(config, { operation: 'model', incidentId: incident.id, round: incident.calls, inputHash: sha256(prompt) }, () => codexCompletion([
+  const reply = await broker(config, { operation: 'model', incidentId: incident.id, round: incident.calls, inputHash: sha256(prompt) }, () => {
+    incident.modelRequests=(incident.modelRequests??0)+1;
+    return codexCompletion([
     { role: 'system', content: PLAN_PROMPT }, { role: 'user', content: prompt },
-  ], { model: MODEL, reasoningEffort: EFFORT, timeoutMs: Math.max(1000,Math.min(360_000,incident.deadline-Date.now())), binary: '/usr/local/bin/codex' }), id=>incident.receipts.push(id));
+  ], { model: MODEL, reasoningEffort: EFFORT, timeoutMs: Math.max(1000,Math.min(360_000,incident.deadline-Date.now())), binary: '/usr/local/bin/codex' });
+  }, id=>incident.receipts.push(id));
   return validatePlan(reply.response.content);
+}
+export async function recoveryStatus(config) {
+  return (await broker(config,{operation:'recovery_status'})).result;
 }
 export async function operation(config, action, snapshot) {
   if (action.type === 'start_service') {

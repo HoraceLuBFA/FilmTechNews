@@ -45,6 +45,72 @@ class WatchdogTests(unittest.TestCase):
             Path(directory, 'repair-public.json').write_text('broken', encoding='utf-8')
             self.assertEqual(watchdog.repair_summary(config, now), (None, False))
 
+    def test_recovery_display_fields_are_whitelisted_without_copying_diagnostics(self):
+        now = dt.datetime(2026, 10, 20, 4, 0, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            data = {'enabled': True, 'checkedAt': '2026-10-20T03:59:30.000Z',
+                    'recovery': {'pending': 2, 'eligible': 0, 'cooling': 1, 'manual': 1,
+                                 'nextEligibleAt': '2026-10-20T04:30:00Z', 'rawReceipt': 'must-not-publish'},
+                    'diagnosis': {'state': 'stopped', 'reason': '诊断未取得结果', 'prompt': 'must-not-publish'},
+                    'fixedRecovery': {'state': 'waiting', 'checkedAt': '2026-10-20T03:59:00Z',
+                                      'nextCheckAt': '2026-10-20T04:09:00Z', 'error': 'must-not-publish'},
+                    'issues': ['本小时模型调用累计失败达到三次或存在未知结果'],
+                    'events': [{'id': str(n), 'startedAt': '2026-10-20T03:00:00Z',
+                                'stage': 'recovered', 'issues': ['请求结果待确认'], 'diagnosis': 'must-not-publish'}
+                               for n in range(45)]}
+            Path(directory, 'repair-public.json').write_text(json.dumps(data), encoding='utf-8')
+            summary, active = watchdog.repair_summary({'repair_enabled': True, 'directory': directory}, now)
+            self.assertTrue(active)
+            self.assertEqual(summary['recovery']['manual'], 1)
+            self.assertEqual(summary['diagnosis']['state'], 'stopped')
+            self.assertEqual(summary['fixedRecovery']['state'], 'waiting')
+            self.assertEqual(len(summary['events']), 40)
+            self.assertEqual(summary['events'][0]['id'], '5')
+            self.assertNotIn('must-not-publish', json.dumps(summary))
+
+    def test_service_health_is_separate_from_business_exceptions(self):
+        self.sample['queue'] = {'pending': 4, 'failed': 1}
+        self.sample['usage']['unknown_hour'] = 1
+        self.assertEqual(watchdog.service_health(self.sample)['code'], 'healthy')
+        self.assertTrue(watchdog.problems(self.sample))
+        self.assertEqual(watchdog.processing_status(self.sample)['code'], 'unavailable')
+        for field in ['db_ok', 'http_ok']:
+            self.assertEqual(watchdog.service_health(dict(self.sample, **{field: False}))['code'], 'unavailable')
+        self.assertEqual(watchdog.service_health(dict(self.sample, services={}))['code'], 'unavailable')
+        self.assertEqual(watchdog.service_health(dict(self.sample, heartbeat_age=181))['code'], 'unavailable')
+
+    def test_hourly_failures_are_described_as_a_count_and_still_reported(self):
+        self.sample['usage']['failed_hour'] = 3
+        self.assertEqual(watchdog.problems(self.sample), ['本小时模型调用累计失败达到三次或存在未知结果'])
+
+    def test_new_history_saves_only_live_matching_incidents_and_keeps_legacy_rows_unchanged(self):
+        real_path = Path
+        for stage in ['waiting_recovery', 'recovered']:
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                root = real_path(directory)
+                stamp = dt.datetime.now(dt.timezone.utc)
+                legacy = {'at': '2026-10-20T01:05:00Z', 'mode': 'hourly', 'status': 'attention',
+                          'problems': ['本小时模型调用连续失败或存在未知结果'],
+                          'raw_total': 1, 'analysis_total': 1, 'public_total': 1}
+                config = {'directory': directory, 'public_directory': str(root / 'public'),
+                          'recipient': 'test@example.invalid', 'log_url': 'https://example.invalid/log/', 'repair_enabled': True}
+                (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+                (root / 'state.json').write_text(json.dumps({'history': [legacy], 'alerts': {}}), encoding='utf-8')
+                (root / 'repair-public.json').write_text(json.dumps({'enabled': True,
+                    'checkedAt': stamp.strftime('%Y-%m-%dT%H:%M:%S.000Z'), 'stage': stage,
+                    'incidentId': 'incident-test', 'issues': ['本小时模型调用连续失败或存在未知结果']}), encoding='utf-8')
+                sample = dict(self.sample, at=stamp.isoformat(), status='attention',
+                              problems=['本小时模型调用累计失败达到三次或存在未知结果'],
+                              raw_total=3, analysis_total=2, public_total=2)
+                def location(name): return root / 'config.json' if str(name) == '/etc/filmtech-watchdog.json' else real_path(name)
+                with patch.object(watchdog, 'Path', side_effect=location), patch.object(watchdog, 'snapshot', return_value=sample), patch.object(watchdog, 'send_email', return_value=True), patch.object(sys, 'argv', ['watchdog', '--mode', 'hourly']):
+                    self.assertEqual(watchdog.main(), 0)
+                written = json.loads((root / 'state.json').read_text(encoding='utf-8'))
+                self.assertEqual(written['history'][0], legacy)
+                self.assertEqual(written['history'][1].get('incident_id'), 'incident-test' if stage == 'waiting_recovery' else None)
+                self.assertEqual(written['history'][1]['status'], 'attention')
+                self.assertEqual(written['history'][1]['delta']['raw_total'], 2)
+
     def test_watchdog_main_suppresses_duplicate_mail_but_falls_back_when_repair_stalls(self):
         real_path = Path
         for fresh in [True, False]:

@@ -4,7 +4,7 @@ import { mkdtemp,writeFile,mkdir,symlink,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { RepairController } from '../scripts/filmtech-repair.mjs';
-import { validatePlan,editableFile,readableFile,redact,mailFor,repaired,currentIssues,sha256 } from '../scripts/lib/repair-policy.mjs';
+import { validatePlan,editableFile,readableFile,redact,mailFor,repaired,currentIssues,sha256,publicRepairSummary,diagnosisBlocked } from '../scripts/lib/repair-policy.mjs';
 import { sourceFile,atomicJson,readJson,command } from '../scripts/lib/repair-host.mjs';
 import { fingerprint } from '../scripts/lib/repair-deploy.mjs';
 
@@ -37,6 +37,88 @@ function harness(options={}) {
   return {controller,seen,io,advance:ms=>{now+=ms;},setHealthy:v=>{healthy=v;},snapshot};
 }
 async function confirmed(h) { await h.controller.tick();h.advance(120_000);await h.controller.tick(); }
+
+function receiptHarness(overrides={}) {
+  const h=harness(),base=h.io.doctor;
+  let status={pending:1,totalUnknown:1,eligible:0,cooling:1,manual:0,linkedFailed:1,unrelatedFailed:0,
+    recentUnknown:1,recentReleased:0,recentFailed:0,controlled:true,nextEligibleAt:new Date(h.io.now()+1800_000).toISOString(),...overrides};
+  h.io.doctor=async()=>{const s=await base();if(s.guard.problems.length){
+    s.guard.problems=s.latest.problems=['本小时模型调用连续失败或存在未知结果','有失败材料尚未恢复，请检查处理队列'];
+    s.guard.queue={failed:1};s.guard.usage={unknown_hour:1};s.guard.report_presence={daily:true};
+  }return s;};
+  h.io.recoveryStatus=async()=>status;
+  h.io.recover=async()=>{h.seen.recoveries=(h.seen.recoveries??0)+1;h.setHealthy(true);status={...status,pending:0,eligible:0,cooling:0,linkedFailed:0,recentUnknown:0,recentReleased:1};return {released:1,requeued:1};};
+  return {...h,setStatus:v=>{status={...status,...v};}};
+}
+test('known receipt cooldown waits beyond the code-repair deadline with zero model requests',async()=>{
+  const h=receiptHarness();await confirmed(h);
+  assert.equal(h.controller.state.active.stage,'waiting_recovery');assert.equal(h.seen.plans,0);assert.equal(h.seen.recoveries??0,0);
+  h.advance(2*3600_000);await h.controller.tick();
+  assert.equal(h.controller.state.active.stage,'waiting_recovery');assert.equal(h.seen.plans,0);
+  h.setStatus({eligible:1,cooling:0});await h.controller.tick();
+  assert.equal(h.seen.recoveries,1);assert.equal(h.seen.smokes,0);
+  h.advance(60_000);await h.controller.tick();
+  assert.equal(h.controller.state.active.stage,'recovered');assert.equal(h.seen.smokes,1);assert.equal(h.seen.plans,0);
+});
+test('legacy escalated receipt incidents migrate to waiting without resetting history or diagnosis breaker',async()=>{
+  const h=receiptHarness();await h.controller.tick();h.advance(120_000);
+  const date=new Date(h.io.now()-86400_000).toISOString();
+  h.controller.state.history=Array.from({length:3},(_,n)=>({id:`old-${n}`,attemptedAt:date,stage:'recovered',autoFailed:true}));
+  Object.assign(h.controller.state.active,{stage:'escalated',autoFailed:true,finishedAt:date,attemptedAt:date});
+  await h.controller.tick();assert.equal(h.controller.state.active.stage,'waiting_recovery');
+  assert.equal(h.controller.state.active.autoFailed,true);assert.equal(h.controller.state.active.attemptedAt,date);
+  assert.equal(publicRepairSummary(h.controller.state,h.io.now()).diagnosis.state,'stopped');
+  h.setStatus({eligible:1,cooling:0});await h.controller.tick();h.advance(60_000);await h.controller.tick();
+  assert.equal(h.controller.state.active.stage,'recovered');assert.equal(h.controller.state.active.autoFailed,true);
+  assert.match(diagnosisBlocked(h.controller.state,h.io.now()),/熔断/);assert.equal(h.seen.plans,0);
+});
+test('new non-receipt faults leave waiting and confirm afresh without resending an old diagnosis',async()=>{
+  const h=receiptHarness();await confirmed(h);const base=h.io.doctor;
+  Object.assign(h.controller.state.active,{attemptedAt:new Date(h.io.now()).toISOString(),autoFailed:true});
+  h.io.doctor=async()=>{const s=await base();s.guard.problems=[...s.guard.problems,'来源调度超过十五分钟未成功'];return s;};
+  await h.controller.tick();assert.equal(h.controller.state.active.stage,'observing');assert.equal(h.seen.plans,0);
+  h.advance(120_000);await h.controller.tick();assert.equal(h.controller.state.active.stage,'escalated');
+  assert.equal(h.seen.plans,0);assert.match(h.controller.state.active.result,/不重发/);
+});
+test('a transient new fault after a long receipt wait closes through fresh independent checks',async()=>{
+  const h=receiptHarness();await confirmed(h);h.advance(2*3600_000);
+  h.controller.state.active.recoveryRequeued=1;
+  const base=h.io.doctor;let additional=true;
+  h.io.doctor=async()=>{const s=await base();if(additional)s.guard.problems=[...s.guard.problems,'来源调度超过十五分钟未成功'];return s;};
+  await h.controller.tick();assert.equal(h.controller.state.active.stage,'observing');
+  additional=false;h.setHealthy(true);h.advance(120_000);await h.controller.tick();
+  assert.equal(h.seen.smokes,0);assert.equal(h.controller.state.active.stage,'waiting_recovery');
+  h.advance(60_000);await h.controller.tick();assert.equal(h.controller.state.active.stage,'recovered');
+  assert.equal(h.seen.smokes,1);assert.equal(h.seen.plans,0);
+});
+test('unrelated failures and unavailable independent checks cannot be hidden by receipt waiting',async()=>{
+  for(const mode of ['unrelated','checker','service']){
+    const h=receiptHarness(mode==='unrelated'?{unrelatedFailed:1,linkedFailed:0,controlled:false}:{});
+    if(mode!=='unrelated'){const base=h.io.doctor;h.io.doctor=async()=>{const s=await base();if(mode==='checker')s.latest.at='2000-01-01';else{s.guard.services.worker=false;s.guard.problems.push('worker 服务不可用');}return s;};}
+    await confirmed(h);assert.notEqual(h.controller.state.active.stage,'waiting_recovery',mode);
+  }
+});
+test('known manual receipt limits do not spend a diagnosis or grant recovery permission',async()=>{
+  const h=receiptHarness({manual:1,cooling:0,controlled:false});await confirmed(h);
+  assert.equal(h.controller.state.active.stage,'escalated');assert.equal(h.seen.plans,0);assert.equal(h.seen.recoveries??0,0);
+  assert.match(h.controller.state.active.result,/超出当前自动恢复条件/);
+});
+test('budget rejection is distinguished while the daily event limit and other failures remain bounded',async()=>{
+  const h=harness();h.io.plan=async()=>{throw Object.assign(Error('repair broker: BudgetExceededError'),{code:'BudgetExceededError'});};
+  await confirmed(h);assert.equal(h.controller.state.active.failureKind,'budget');
+  const yesterday=new Date(h.io.now()-86400_000).toISOString();
+  const history=Array.from({length:3},()=>({...h.controller.state.active,attemptedAt:yesterday}));
+  assert.equal(diagnosisBlocked({history},h.io.now()),null);
+  for(const x of history)x.attemptedAt=new Date(h.io.now()).toISOString();
+  assert.match(diagnosisBlocked({history},h.io.now()),/每日/);
+});
+test('public repair status whitelists recovery fields and does not publish diagnosis evidence',async()=>{
+  const h=receiptHarness();await confirmed(h);h.controller.state.recovery.secret='private';h.controller.state.active.diagnosis='raw model evidence';
+  const s=publicRepairSummary(h.controller.state,h.io.now());
+  assert.equal(s.stage,'waiting_recovery');assert.equal(s.recovery.cooling,1);assert.equal(s.fixedRecovery.state,'waiting');
+  assert.ok(s.issues.includes('有失败材料尚未恢复，请检查处理队列'));assert.equal(s.events.at(-1).id,s.incidentId);
+  assert.equal(s.recovery.secret,undefined);assert.ok(!JSON.stringify(s).includes('raw model evidence'));
+});
 
 test('healthy site and short transient faults do not invoke a model or send mail',async()=>{
   const h=harness({healthy:true});await h.controller.tick();assert.equal(h.seen.plans,0);

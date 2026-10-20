@@ -61,6 +61,47 @@ export function currentIssues(guard, latest, now = Date.now()) {
   else problems.push(...(latest.problems ?? []));
   return [...new Set(problems)].sort();
 }
+const RECEIPT_ISSUES = new Set(['本小时模型调用连续失败或存在未知结果', '本小时模型调用累计失败达到三次或存在未知结果', '有失败材料尚未恢复，请检查处理队列']);
+export const receiptIssuesOnly = issues => issues.length>0 && issues.every(x=>RECEIPT_ISSUES.has(x));
+export function canWaitForReceipts(snapshot, status, now = Date.now()) {
+  const issues=currentIssues(snapshot.guard,snapshot.latest,now),g=snapshot.guard;
+  return !!(receiptIssuesOnly(issues) && status?.controlled===true
+    && g.db_ok && g.http_ok && g.log_protected===true && Object.values(g.services??{}).every(Boolean)
+    && status.manual===0 && status.unrelatedFailed===0 && (g.queue?.failed??0)<=status.linkedFailed
+    && (g.usage?.unknown_hour??0)<=status.recentUnknown+status.recentReleased);
+}
+export function diagnosisBlocked(state, now) {
+  const attempts=state.history.filter(x=>x.attemptedAt);
+  const today=new Date(now+8*3600_000).toISOString().slice(0,10);
+  if(attempts.filter(x=>new Date(Date.parse(x.attemptedAt)+8*3600_000).toISOString().slice(0,10)===today).length>=LIMITS.daily)
+    return '已达到每日三次新诊断事件上限';
+  // Keep legacy failures. Later business recovery does not prove a failed diagnosis path is healthy.
+  if(attempts.length>=3 && attempts.slice(-3).every(x=>x.failureKind!=='budget' && (x.autoFailed||x.stage==='escalated')))
+    return '连续三次修复失败，诊断已熔断，需人工核查后复位';
+  return null;
+}
+export function publicRepairSummary(state, now=Date.now()) {
+  const i=state.active??state.history.at(-1),pending=state.outbox.filter(j=>!j.sentAt);
+  const blocked=diagnosisBlocked(state,now),waiting=state.active?.stage==='waiting_recovery';
+  const recovery=state.recovery?Object.fromEntries(['pending','eligible','cooling','manual','totalUnknown','linkedFailed','unrelatedFailed',
+    'waitingCooldown','awaitingHealthyModel','retryExhausted','revisionMismatch','unsupported','recentUnknown','recentReleased','recentFailed']
+    .filter(k=>Number.isSafeInteger(state.recovery[k])&&state.recovery[k]>=0).map(k=>[k,state.recovery[k]])):null,scan=state.receiptRecovery;
+  if(recovery)recovery.nextEligibleAt=Number.isFinite(Date.parse(state.recovery.nextEligibleAt))?state.recovery.nextEligibleAt:null;
+  const events=[...state.history,...(state.active?[state.active]:[])].slice(-40).map(x=>({
+    id:x.id,startedAt:x.startedAt,finishedAt:x.finishedAt??null,clearedAt:x.clearedAt??null,stage:x.stage,
+    issues:(x.issues??[]).map(redact),automatic:x.automatic??null,
+  }));
+  return {enabled:true,model:MODEL,effort:EFFORT,checkedAt:state.checkedAt,stage:i?.stage??'idle',detail:i?.detail??'持续观察，当前没有异常事件',
+    incidentId:i?.id??null,startedAt:i?.startedAt??null,finishedAt:i?.finishedAt??null,result:i?.result??null,
+    calls:i?.calls??0,modelRequests:i?.modelRequests??null,rounds:i?.rounds??0,issues:(i?.issues??[]).map(redact),mailPending:pending.length,
+    mailFailed:pending.some(j=>(j.attempts??0)>0),mailOk:state.outbox.at(-1)?.sentAt?true:pending.some(j=>(j.attempts??0)>0)?false:null,
+    recovery,diagnosis:{state:blocked||i?.diagnostic?.state==='stopped'?'stopped':waiting?'idle':i?.stage==='diagnosing'?'running':state.active?'needed':'idle',
+      reason:blocked??i?.diagnostic?.reason??(waiting?'已知回执按固定规则等待，无需模型诊断':null)},
+    fixedRecovery:{state:scan?.running?'running':scan?.error?'unavailable':waiting?'waiting':'idle',
+      checkedAt:scan?.attemptedAt?new Date(scan.attemptedAt).toISOString():null,
+      nextCheckAt:waiting?new Date(Math.max(now,scan?.attemptedAt?scan.attemptedAt+600_000:now,
+        !recovery?.eligible&&Number.isFinite(Date.parse(recovery?.nextEligibleAt))?Date.parse(recovery.nextEligibleAt):now)).toISOString():null},events};
+}
 export function repaired(guard, latest, before, now = Date.now()) {
   if (currentIssues(guard, latest, now).length || !guard.db_ok || !guard.http_ok || !Object.values(guard.services ?? {}).every(Boolean)) return false;
   // A changing calendar must not turn an unresolved old due edition into a success.
@@ -74,8 +115,8 @@ export function mailFor(incident, logUrl) {
   const automatic = success && incident.automatic !== false;
   const lines = [success ? automatic ? '自动修复已通过程序验收。' : '独立监工已确认异常恢复，恢复原因未归因于本自动修复任务。' : '自动修复未能完成，需要人工处理。',
     `事件：${incident.id}`, `发现时间：${incident.startedAt}`, `结束时间：${incident.finishedAt ?? '处理中'}`,
-    '', '具体异常：', ...incident.issues.map(x => `- ${redact(x)}`), '', '诊断说明（模型判断，以后附验收证据为准）：',
-    redact(incident.diagnosis ?? '模型未取得有效结果，详见下方执行结果。'), '', '程序实际执行：',
+    '', '具体异常：', ...incident.issues.map(x => `- ${redact(x)}`), '', '诊断与恢复说明（模型判断须以实际验收为准）：',
+    redact(incident.diagnosis ?? incident.diagnostic?.reason ?? (incident.calls?'模型未取得有效诊断结果，详见下方执行结果。':'本事件未调用诊断模型，固定回执恢复与独立检查结果见下文。')), '', '程序实际执行：',
     ...(incident.actions?.length ? incident.actions.map(x => `- ${redact(x)}`) : ['- 未执行生产修改。']), '',
     '验收结果：', ...(incident.checks ?? []).map(x => `- ${redact(x)}`),
     `模型回执：${(incident.receipts??[]).join('、')||'没有取得成功模型回执'}`,

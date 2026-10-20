@@ -1,6 +1,6 @@
 // Runs view: task timeline, queue backlog, source lag, error classes, process
 // heartbeats, and the receipts and deliveries whose outcome needs an operator.
-import { sql } from "../db.ts";
+import { sql, type Db } from "../db.ts";
 import { audit } from "./auth.ts";
 import { Conflict } from "./sources.ts";
 import { failureGroupSql, queueProcessing, requeueFailed } from "../jobs/content.ts";
@@ -150,6 +150,102 @@ const DELAYED_RELEASE_AFTER_MS = 2 * 60 * 60_000;
 const HEALTHY_CALL_WINDOW_MS = 30 * 60_000;
 const DELAYED_RELEASE_NOTE = "延迟自动放行：第二次未知超过 2 小时，同服务模型已有近期成功请求，未核对是否计费";
 
+// One classification owns both the read-only assessment and the automatic release gates. The first
+// release still applies to every service/purpose; only the delayed release requires a current article.
+function receiptRecoveryRows(now: number) {
+  return sql`
+    WITH facts AS (
+      SELECT r.id,r.updated_at,r.attempts,
+        EXISTS (SELECT 1 FROM receipt_attempts a WHERE a.receipt_id=r.id AND a.error LIKE ${AUTO_RELEASE_NOTE + "%"}) AS delayed,
+        EXISTS (SELECT 1 FROM receipt_attempts a WHERE a.receipt_id=r.id AND a.error LIKE ${DELAYED_RELEASE_NOTE + "%"}) AS exhausted,
+        (r.service='llm' AND r.origin='live' AND r.purpose IN ${sql([...ARTICLE_ANALYSIS_PURPOSES])}) AS supported_article,
+        EXISTS (SELECT 1 FROM articles a WHERE r.subject='article:' || a.id || '@' || a.revision
+          AND a.processing_state='failed' AND a.processing_error='receipt ' || r.id || ' outcome unknown') AS linked,
+        EXISTS (SELECT 1 FROM articles a WHERE a.processing_state='failed'
+          AND a.processing_error='receipt ' || r.id || ' outcome unknown') AS referenced,
+        EXISTS (SELECT 1 FROM articles a WHERE split_part(r.subject,'@',1)='article:' || a.id
+          AND r.subject<>'article:' || a.id || '@' || a.revision) AS revision_mismatch,
+        EXISTS (SELECT 1 FROM receipt_attempts healthy WHERE healthy.service=r.service AND healthy.model IS NOT DISTINCT FROM r.model
+          AND healthy.origin='live' AND healthy.status='received' AND healthy.started_at>r.updated_at
+          AND healthy.finished_at>${new Date(now - HEALTHY_CALL_WINDOW_MS)}) AS healthy,
+        EXISTS (SELECT 1 FROM receipt_attempts a WHERE a.receipt_id=r.id AND a.service='llm' AND a.origin='live'
+          AND a.status='unknown' AND a.started_at>${new Date(now - 60 * 60_000)}) AS recent_unknown
+      FROM receipts r WHERE r.status='unknown'
+    )
+    SELECT *,CASE
+      WHEN exhausted THEN 'retryExhausted'
+      WHEN NOT delayed THEN CASE WHEN updated_at<${new Date(now - AUTO_RELEASE_AFTER_MS)} THEN 'eligible' ELSE 'waitingCooldown' END
+      WHEN attempts<>2 THEN 'retryExhausted'
+      WHEN NOT supported_article THEN 'unsupported'
+      WHEN NOT linked THEN CASE WHEN revision_mismatch THEN 'revisionMismatch' ELSE 'unsupported' END
+      WHEN updated_at>=${new Date(now - DELAYED_RELEASE_AFTER_MS)} THEN 'waitingCooldown'
+      WHEN NOT healthy THEN 'awaitingHealthyModel'
+      ELSE 'eligible' END AS recovery_state,
+      updated_at + CASE WHEN delayed THEN interval '2 hours' ELSE interval '30 minutes' END
+        + interval '1 millisecond' AS eligible_at
+    FROM facts`;
+}
+
+/**
+ * Aggregate only: no subjects, article ids, provider errors or model/account details leave this view.
+ * Current failed articles are checked without an age limit; the one-hour attempt window matches the
+ * watchdog. Historical, unlinked unknowns remain in totalUnknown but cannot explain a current alert.
+ */
+export async function receiptRecoveryStatus(now = Date.now(), db: Db = sql) {
+  const [row] = await db<{
+    total_unknown: number; pending: number; eligible: number; waiting_cooldown: number;
+    awaiting_healthy_model: number; retry_exhausted: number; revision_mismatch: number; unsupported: number;
+    linked_failed: number; unrelated_failed: number; linked_eligible: number; linked_waiting_cooldown: number;
+    linked_awaiting_healthy_model: number; linked_retry_exhausted: number; linked_unsupported: number;
+    next_eligible_at: Date | null; recent_unknown: number; recent_failed: number; recent_released: number;
+  }[]>`
+    WITH unknowns AS (${receiptRecoveryRows(now)}),
+    relevant AS (SELECT * FROM unknowns WHERE referenced OR recent_unknown),
+    recent AS (
+      SELECT count(*) FILTER (WHERE status='unknown')::int AS unknown,
+        count(*) FILTER (WHERE status='failed')::int AS failed,
+        count(*) FILTER (WHERE status='failed' AND (error LIKE ${AUTO_RELEASE_NOTE + "%"}
+          OR error LIKE ${DELAYED_RELEASE_NOTE + "%"}))::int AS released
+      FROM receipt_attempts WHERE service='llm' AND origin='live' AND started_at>${new Date(now - 60 * 60_000)}
+    )
+    SELECT (SELECT count(*)::int FROM unknowns) AS total_unknown,count(*)::int AS pending,
+      count(*) FILTER (WHERE recovery_state='eligible')::int AS eligible,
+      count(*) FILTER (WHERE recovery_state='waitingCooldown')::int AS waiting_cooldown,
+      count(*) FILTER (WHERE recovery_state='awaitingHealthyModel')::int AS awaiting_healthy_model,
+      count(*) FILTER (WHERE recovery_state='retryExhausted')::int AS retry_exhausted,
+      count(*) FILTER (WHERE recovery_state='revisionMismatch')::int AS revision_mismatch,
+      count(*) FILTER (WHERE recovery_state='unsupported')::int AS unsupported,
+      count(*) FILTER (WHERE linked AND supported_article)::int AS linked_failed,
+      (SELECT count(*)::int FROM articles WHERE processing_state='failed')
+        - count(*) FILTER (WHERE linked AND supported_article)::int AS unrelated_failed,
+      count(*) FILTER (WHERE linked AND supported_article AND recovery_state='eligible')::int AS linked_eligible,
+      count(*) FILTER (WHERE linked AND supported_article AND recovery_state='waitingCooldown')::int AS linked_waiting_cooldown,
+      count(*) FILTER (WHERE linked AND supported_article AND recovery_state='awaitingHealthyModel')::int AS linked_awaiting_healthy_model,
+      count(*) FILTER (WHERE linked AND supported_article AND recovery_state='retryExhausted')::int AS linked_retry_exhausted,
+      count(*) FILTER (WHERE linked AND supported_article AND recovery_state='unsupported')::int AS linked_unsupported,
+      min(eligible_at) FILTER (WHERE recovery_state='waitingCooldown') AS next_eligible_at,
+      (SELECT unknown FROM recent) AS recent_unknown,(SELECT failed FROM recent) AS recent_failed,
+      (SELECT released FROM recent) AS recent_released
+    FROM relevant`;
+  if (!row) throw new Error("receipt recovery assessment unavailable");
+  const manual = row.awaiting_healthy_model + row.retry_exhausted + row.revision_mismatch + row.unsupported;
+  return {
+    pending: row.pending, currentUnknown: row.pending, pendingUnknown: row.pending, totalUnknown: row.total_unknown,
+    eligible: row.eligible, cooling: row.waiting_cooldown, manual, waitingCooldown: row.waiting_cooldown,
+    awaitingHealthyModel: row.awaiting_healthy_model, retryExhausted: row.retry_exhausted,
+    revisionMismatch: row.revision_mismatch, unsupported: row.unsupported,
+    linkedFailed: row.linked_failed, unrelatedFailed: row.unrelated_failed,
+    linkedEligible: row.linked_eligible, linkedWaitingCooldown: row.linked_waiting_cooldown,
+    linkedAwaitingHealthyModel: row.linked_awaiting_healthy_model, linkedRetryExhausted: row.linked_retry_exhausted,
+    linkedUnsupported: row.linked_unsupported,
+    nextEligibleAt: row.eligible ? new Date(now).toISOString() : row.next_eligible_at?.toISOString() ?? null,
+    recentUnknown: row.recent_unknown, recentFailed: row.recent_failed, recentReleased: row.recent_released,
+    recentUnmanagedFailed: row.recent_failed - row.recent_released,
+    controlled: (row.pending > 0 || row.recent_released > 0) && !manual && !row.unrelated_failed
+      && row.recent_failed === row.recent_released,
+  };
+}
+
 /**
  * Every 10 minutes (ops.recover): unknown receipts older than half an hour are released
  * without checking the provider's bill. A current article's second unknown LLM answer gets one final
@@ -158,20 +254,8 @@ const DELAYED_RELEASE_NOTE = "延迟自动放行：第二次未知超过 2 小�
  */
 export async function autoReleaseUnknownReceipts(now = Date.now()) {
   const rows = await sql<{ id: number; updated_at: string; attempts: number; delayed: boolean }[]>`
-    SELECT r.id,r.updated_at::text AS updated_at,r.attempts,
-      EXISTS (SELECT 1 FROM receipt_attempts a WHERE a.receipt_id=r.id AND a.error LIKE ${AUTO_RELEASE_NOTE + "%"}) AS delayed
-    FROM receipts r
-    WHERE r.status = 'unknown' AND r.updated_at < ${new Date(now - AUTO_RELEASE_AFTER_MS)}
-      AND NOT EXISTS (SELECT 1 FROM receipt_attempts a WHERE a.receipt_id=r.id AND a.error LIKE ${DELAYED_RELEASE_NOTE + "%"})
-      AND (NOT EXISTS (SELECT 1 FROM receipt_attempts a WHERE a.receipt_id=r.id AND a.error LIKE ${AUTO_RELEASE_NOTE + "%"})
-        OR (r.service='llm' AND r.origin='live' AND r.attempts=2 AND r.purpose IN ${sql([...ARTICLE_ANALYSIS_PURPOSES])}
-          AND r.updated_at < ${new Date(now - DELAYED_RELEASE_AFTER_MS)}
-          AND EXISTS (SELECT 1 FROM articles a WHERE r.subject='article:' || a.id || '@' || a.revision
-            AND a.processing_state='failed' AND a.processing_error='receipt ' || r.id || ' outcome unknown')
-          AND EXISTS (SELECT 1 FROM receipt_attempts healthy WHERE healthy.service=r.service AND healthy.model IS NOT DISTINCT FROM r.model
-            AND healthy.origin='live' AND healthy.status='received' AND healthy.started_at>r.updated_at
-            AND healthy.finished_at>${new Date(now - HEALTHY_CALL_WINDOW_MS)})))
-    ORDER BY r.id LIMIT 200`;
+    SELECT id,updated_at::text AS updated_at,attempts,delayed FROM (${receiptRecoveryRows(now)}) recovery
+    WHERE recovery_state='eligible' ORDER BY id LIMIT 200`;
   let released = 0;
   let requeued = 0;
   for (const r of rows) {

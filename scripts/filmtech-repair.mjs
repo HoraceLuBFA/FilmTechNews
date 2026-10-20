@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MODEL, EFFORT, LIMITS, currentIssues, repaired, mailFor, redact, sha256 } from './lib/repair-policy.mjs';
+import { MODEL, EFFORT, LIMITS, currentIssues, repaired, mailFor, redact, sha256, canWaitForReceipts, receiptIssuesOnly, diagnosisBlocked, publicRepairSummary } from './lib/repair-policy.mjs';
 import * as host from './lib/repair-host.mjs';
 import { applyCode, rollback, acceptDeployment } from './lib/repair-deploy.mjs';
 
@@ -38,6 +38,7 @@ export class RepairController {
     const i=this.state.active;
     Object.assign(i,{stage:success?'recovered':'escalated',finishedAt:new Date(this.io.now()).toISOString(),result});
     if(!success)i.autoFailed=true;
+    if(!success)i.diagnostic={state:'stopped',reason:result};
     if(success)i.automatic=!!(i.actions.length||i.mutated);
     if (success || i.mutated) {
       if (success) await this.io.accept(i);
@@ -129,7 +130,8 @@ export class RepairController {
       }
       await this.finish(false,'已达到模型调用、修复轮数或事件时间上限，停止自动尝试');
     } catch (e) {
-      i.checks.push(redact(e.message)); await this.finish(false,'自动修复入口或验收失败，已停止继续尝试');
+      i.failureKind=e.code==='BudgetExceededError' || /BudgetExceededError/.test(e.message)?'budget':i.stage==='diagnosing'?'diagnosis':'repair';
+      i.checks.push(redact(e.message)); await this.finish(false,i.failureKind==='budget'?'诊断受到现有预算限制；未增加预算，固定回执恢复继续检查':'自动修复入口或验收失败，已停止模型诊断；固定回执恢复继续检查');
     } finally { this.io.deadline?.(null); }
   }
   async tick(state) {
@@ -140,37 +142,88 @@ export class RepairController {
     catch { snapshot={guard:{problems:['独立监工检查执行失败，需核查环境或服务'],db_ok:false,http_ok:false,services:{}},latest:null}; }
     const issues=currentIssues(snapshot.guard,snapshot.latest,this.io.now());
     let i=this.state.active;
-    if (i && !['observing','escalated','recovered'].includes(i.stage)) {
+    if (i && !['observing','waiting_recovery','escalated','recovered'].includes(i.stage)) {
       // An earlier process died. Never repeat a possibly paid call or resume an unverified deployment blindly.
       return this.finish(false,'上一次修复进程中断，已检查回退；模型未知结果不自动重发');
     }
+    if (i?.stage==='recovered') { this.state.history.push(i); this.state.active=null; i=null; }
+    // This read-only plan shares the recovery operation's predicates. Failure never grants permission.
+    let recovery=null;
+    if(this.io.recoveryStatus && snapshot.guard.db_ok && snapshot.guard.log_protected===true && (issues.length || i?.stage==='waiting_recovery')) {
+      try { recovery=await this.io.recoveryStatus(); }
+      catch { /* Keep independent faults visible and fall back to the original bounded path. */ }
+    }
+    this.state.recovery=recovery;
+    if(!i && issues.length) {
+      const stamp=new Date(this.io.now()).toISOString();
+      i=this.state.active={id:stamp.replace(/[-:.TZ]/g,'').slice(0,14)+'-'+randomUUID().slice(0,8),stage:'observing',startedAt:stamp,
+        firstSeen:this.io.now(),deadline:this.io.now()+LIMITS.minutes*60_000,issues,calls:0,rounds:0,receipts:[],actions:[],checks:[]};
+      await this.persist(); return;
+    }
     // Receipt recovery already owns cooldown, revision, healthy-traffic and retry gates.
     // Keep that fixed path available even when the diagnosis model itself failed.
-    if (this.io.recover && i && ['observing','escalated'].includes(i.stage)
+    if (this.io.recover && i && ['observing','escalated','waiting_recovery'].includes(i.stage)
         && this.io.now()-i.firstSeen>=120_000 && snapshot.guard.db_ok && snapshot.guard.log_protected===true
-        && snapshot.guard.queue?.failed>0 && this.io.now()-(this.state.receiptRecovery?.attemptedAt??0)>=600_000) {
-      this.state.receiptRecovery={attemptedAt:this.io.now()}; await this.persist();
+        && (recovery?recovery.eligible>0:snapshot.guard.queue?.failed>0) && this.io.now()-(this.state.receiptRecovery?.attemptedAt??0)>=600_000) {
+      this.state.receiptRecovery={attemptedAt:this.io.now(),running:true}; await this.persist();
       i.expectedReports??=snapshot.guard.expected_reports??{};
       if(i.stage==='escalated')i.detail='模型诊断已停止；既有回执恢复规则继续按冷却期受限检查';
       try {
         const result=await this.io.recover();
         this.state.receiptRecovery.result=result;
         if (result.released>0) {
+          i.recoveryReleased=(i.recoveryReleased??0)+result.released;
           i.recoveryRequeued=(i.recoveryRequeued??0)+result.requeued;
           i.actions.push(`既有回执恢复规则：释放 ${result.released} 个回执，重新入队 ${result.requeued} 篇；结果待独立检查`);
         }
       } catch (e) { this.state.receiptRecovery.error=`既有回执恢复入口失败，保留原事件与冷却期：${redact(e.message)}`; }
+      this.state.receiptRecovery.running=false;
       await this.persist();
       try {
         snapshot=await this.io.doctor();
         issues.splice(0,issues.length,...currentIssues(snapshot.guard,snapshot.latest,this.io.now()));
+        if(this.io.recoveryStatus) {
+          recovery=await this.io.recoveryStatus(); this.state.recovery=recovery;
+        }
       } catch { issues.push('回执恢复后独立监工检查失败，不能确认恢复'); }
+    }
+    if(i && (i.stage==='waiting_recovery' || i.stage==='observing' && i.waitingSince) && !issues.length) {
+      i.stage='waiting_recovery';
+      if(!await this.io.editions(i.expectedReports??{})) return this.finish(false,'原应出刊期仍不存在，不能将回执恢复视为完成');
+      i.clearSince??=this.io.now();
+      if(this.io.now()-i.clearSince>=60_000) {
+        try {
+          await this.io.smoke();
+          i.checks.push('两次相隔至少一分钟的独立检查正常，原应出刊期存在，公开网站检查通过');
+          return this.finish(true,'回执恢复等待结束，已通过独立检查与公开网站验收');
+        } catch(e) { i.checks.push(redact(e.message)); return this.finish(false,'回执恢复后公开网站检查未通过，保留人工核查'); }
+      }
+      i.detail='当前异常已消失，等待第二次独立检查和公开网站验收';await this.persist();return;
+    }
+    if(i && this.io.now()-i.firstSeen>=120_000 && !i.mutated && canWaitForReceipts(snapshot,recovery,this.io.now())) {
+      if(i.stage==='escalated')i.escalatedAt??=i.finishedAt;
+      i.stage='waiting_recovery';i.finishedAt=null;i.waitingSince??=new Date(this.io.now()).toISOString();i.clearSince=null;
+      i.expectedReports??=snapshot.guard.expected_reports??{};
+      i.issues=[...new Set([...i.issues,...issues])];
+      i.detail=recovery.pending?'已知回执等待既有冷却和恢复规则，采集与其他任务继续运行':'当前材料已恢复，近期失败仍在监控窗口内，继续独立检查';
+      i.diagnostic={state:diagnosisBlocked(this.state,this.io.now())||i.autoFailed?'stopped':'idle',
+        reason:diagnosisBlocked(this.state,this.io.now())??(i.autoFailed?'此前诊断未完成，固定恢复继续执行':'已知回执无需模型诊断')};
+      await this.persist();return;
+    }
+    if(i?.stage==='waiting_recovery') {
+      i.stage='observing';i.firstSeen=this.io.now();i.clearSince=null;
+      i.detail='出现既有回执等待无法覆盖的问题，重新确认并按诊断限制处理';
+      i.issues=[...new Set([...i.issues,...issues])];await this.persist();return;
+    }
+    if(i && i.stage==='observing' && this.io.now()-i.firstSeen>=120_000 && receiptIssuesOnly(issues)
+        && recovery?.manual>0 && recovery.unrelatedFailed===0) {
+      i.detail=`有 ${recovery.manual} 个相关回执超出当前自动恢复条件，需核查健康证据、版本或尝试次数；不扩大放行规则`;
+      return this.finish(false,i.detail);
     }
     if(i?.stage==='observing' && i.recoveryRequeued && !issues.length) {
       const ok=await this.verify({...snapshot.guard,expected_reports:i.expectedReports});
       return this.finish(ok,ok?'既有回执规则恢复队列后已通过独立验收':'回执恢复后未取得持续正常证据，保留人工接管');
     }
-    if (i?.stage==='recovered') { this.state.history.push(i); this.state.active=null; i=null; }
     if (i?.stage==='escalated') {
       if (!issues.length && await this.io.editions(i.expectedReports??{})) {
         i.clearSince??=this.io.now();
@@ -185,26 +238,18 @@ export class RepairController {
       const added=issues.filter(x=>!i.issues.includes(x));
       if(added.length || issues.length && this.io.now()-(i.lastEscalationNoticeAt??0)>=21600_000) {
         i.issues=[...new Set([...i.issues,...issues])];i.noticeNo=(i.noticeNo??0)+1;i.lastEscalationNoticeAt=this.io.now();
-        if(added.length)i.result='已有事件仍未恢复，出现新增监工异常；自动修复已停止，请一并核查';
+        if(added.length)i.result='已有事件仍未恢复，出现新增监工异常；模型诊断已停止，固定回执恢复仍受限检查，请一并核查';
         this.queueNotice(i);
       }
       await this.persist(); await this.notify(); return;
     }
     if (!issues.length) { this.state.active=null; await this.persist(); return; }
-    if (!i) {
-      const stamp=new Date(this.io.now()).toISOString();
-      i=this.state.active={id:stamp.replace(/[-:.TZ]/g,'').slice(0,14)+'-'+randomUUID().slice(0,8),stage:'observing',startedAt:stamp,
-        firstSeen:this.io.now(),deadline:this.io.now()+LIMITS.minutes*60_000,issues,calls:0,rounds:0,receipts:[],actions:[],checks:[]};
-      await this.persist(); return;
-    }
     if(!issues.some(x=>i.issues.includes(x)))i.firstSeen=this.io.now();
     i.issues=issues;
     if (this.io.now()-i.firstSeen<120_000) { await this.persist(); return; }
-    const today=new Date(this.io.now()+8*3600_000).toISOString().slice(0,10);
-    const attempts=this.state.history.filter(x=>x.attemptedAt);
-    const used=attempts.filter(x=>new Date(Date.parse(x.attemptedAt)+8*3600_000).toISOString().slice(0,10)===today).length;
-    if (used>=LIMITS.daily) return this.finish(false,'已达到每日三次新修复事件上限，保留人工接管');
-    if (attempts.length>=3 && attempts.slice(-3).every(x=>x.autoFailed||x.stage==='escalated')) return this.finish(false,'连续三次修复失败，已熔断，需人工核查后复位');
+    if(i.attemptedAt && i.autoFailed) return this.finish(false,'此前诊断未完成，不重发可能已计费的请求；新增问题需人工核查，固定恢复继续检查');
+    const blocked=diagnosisBlocked(this.state,this.io.now());
+    if(blocked)return this.finish(false,blocked+'；固定回执恢复继续受限检查');
     i.attemptedAt=new Date(this.io.now()).toISOString(); i.deadline=this.io.now()+LIMITS.minutes*60_000; await this.persist();
     await this.repair(snapshot.guard);
     this.state.history=this.state.history.slice(-40); await this.persist();
@@ -248,7 +293,7 @@ export async function main() {
       plan:(...a)=>host.modelPlan(config,...a),operation:(...a)=>host.operation(config,...a),recover:async()=>{
         const frame=await host.operation(config,{type:'recover_receipts',target:''});
         return frame.result;
-      },mail:m=>host.sendMail(config,m),
+      },recoveryStatus:()=>host.recoveryStatus(config),mail:m=>host.sendMail(config,m),
       record:(i,name,value)=>host.atomicJson(path.join(config.directory,'incidents',i.id,name+'.json'),value),
       code:(...a)=>applyCode(config,...a),rollback:i=>rollback(config,path.join(config.directory,'incidents',i.id)),
       accept:i=>acceptDeployment(path.join(config.directory,'incidents',i.id)),
@@ -261,11 +306,8 @@ export async function main() {
       smoke:()=>host.command(['docker','run','--rm','--network','host','-v',config.root+'/scripts/smoke.ts:/app/scripts/smoke.ts:ro','--entrypoint','node',apiMeta.Image,'scripts/smoke.ts','--base','http://127.0.0.1:3310'],{timeout:120_000,log:path.join(config.directory,'last-public-check.log')}),
       save:async state=>{
         await host.atomicJson(file,state);
-        const i=state.active??state.history.at(-1),pending=state.outbox.filter(j=>!j.sentAt);
-        const summary={enabled:true,model:MODEL,effort:EFFORT,checkedAt:state.checkedAt,stage:i?.stage??'idle',detail:i?.detail??'持续观察，当前没有异常事件',
-          incidentId:i?.id??null,startedAt:i?.startedAt??null,finishedAt:i?.finishedAt??null,result:i?.result??null,
-          calls:i?.calls??0,rounds:i?.rounds??0,mailPending:pending.length,mailFailed:pending.some(j=>(j.attempts??0)>0),
-          mailOk:state.outbox.at(-1)?.sentAt?true:pending.some(j=>(j.attempts??0)>0)?false:null};
+        const i=state.active??state.history.at(-1);
+        const summary=publicRepairSummary(state);
         await host.atomicJson(path.join(config.watchdogDirectory,'repair-public.json'),summary,0o600);
         if (i) await host.atomicJson(path.join(config.directory,'incidents',i.id,'incident.json'),i);
       }};
