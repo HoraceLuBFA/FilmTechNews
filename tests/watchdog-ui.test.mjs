@@ -62,6 +62,37 @@ test('a stopped diagnosis can coexist with fixed recovery and stale automation c
   assert.equal(normal.label, s.processing.label);
 });
 
+test('persistent model failures explain continued fixed recovery while retaining the original cooldown detail', () => {
+  const view=ui(),s=sample(),repair={available:true,stage:'waiting_recovery',
+    recovery:{pending:2,eligible:0,cooling:2,manual:0,nextEligibleAt:'2026-10-21T08:30:00Z'},
+    fixedRecovery:{state:'waiting',nextCheckAt:'2026-10-21T08:40:00Z'},
+    degradation:{state:'persistent_model_failures',since:'2026-10-21T05:00:00Z',elapsedMinutes:180,recentUnknown:1,recentReleased:2}};
+  const original=JSON.stringify(s),presentation=view.recoveryPresentation(s,repair,false);
+  assert.equal(presentation.label,'模型请求持续异常');assert.equal(presentation.warn,true);
+  assert.match(presentation.detail,/已等待 180 分钟/);assert.match(presentation.detail,/最近一小时/);
+  assert.match(presentation.detail,/未知 1 个、已按规则释放 2 个/);
+  assert.match(presentation.detail,/固定恢复规则仍在执行/);assert.match(presentation.detail,/具体原因尚未确定/);
+  assert.match(presentation.detail,/待确认请求 2 个，可恢复 0 个，冷却等待 2 个/);
+  assert.equal(presentation.resumeAt,repair.fixedRecovery.nextCheckAt);
+  assert.equal(JSON.stringify(s),original);
+  repair.degradation=null;
+  assert.equal(view.recoveryPresentation(s,repair,false).label,'等待自动恢复');
+  repair.stage='recovered';repair.recovery={pending:0,eligible:0,cooling:0,manual:0};
+  assert.notEqual(view.recoveryPresentation(s,repair,false).label,'模型请求持续异常');
+});
+
+test('service failures, manual intervention, unavailable recovery and stale sampling precede degradation display', () => {
+  const view=ui(),s=sample(),repair={available:true,stage:'waiting_recovery',recovery:{pending:1,eligible:0,cooling:1,manual:0},
+    fixedRecovery:{state:'waiting'},degradation:{state:'persistent_model_failures',elapsedMinutes:135,recentUnknown:1,recentReleased:0}};
+  s.http_ok=false;assert.equal(view.recoveryPresentation(s,repair,false).label,'服务检查未通过');
+  s.http_ok=true;repair.recovery.manual=1;assert.equal(view.recoveryPresentation(s,repair,false).label,'需要人工核查');
+  repair.recovery.manual=0;s.queue.paused=1;assert.equal(view.recoveryPresentation(s,repair,false).label,'需要人工核查');
+  s.queue.paused=0;repair.fixedRecovery.state='unavailable';assert.equal(view.recoveryPresentation(s,repair,false).label,'自动恢复通道不可用');
+  repair.fixedRecovery.state='waiting';repair.available=false;
+  assert.notEqual(view.recoveryPresentation(s,repair,false).label,'模型请求持续异常');
+  assert.equal(view.recoveryPresentation(s,repair,true).label,'采样已过期，请检查监工');
+});
+
 test('history uses stored event ids when available and marks time-and-reason matches as inferred', () => {
   const view = ui(), h = { ...sample(), at: '2026-10-20T14:05:00Z', mode: 'hourly' };
   const events = [{ id: 'matching', startedAt: '2026-10-20T14:00:00Z', finishedAt: '2026-10-20T14:30:00Z',

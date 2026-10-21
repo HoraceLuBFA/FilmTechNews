@@ -2,6 +2,7 @@
 // deployment names in LLM_BASE_URL / LLM_API_KEY / LLM_MODEL, and every capability uses it unless an
 // environment variable or the admin's model page picks one of the named presets below.
 import type { z } from "zod";
+import { fetch as undiciFetch, getGlobalDispatcher } from "undici";
 import { config, credential } from "../config.ts";
 import { sha256 } from "../lib/ids.ts";
 import { completeReceipt, paidRequest, ProviderRejectedError, rejectReceivedResponse } from "./receipts.ts";
@@ -151,6 +152,13 @@ function isConnectFailure(error: unknown): boolean {
   return ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT", "ECONNRESET_BEFORE_SEND", "CERT_HAS_EXPIRED"].includes(code ?? "");
 }
 
+function withTransportCode(error: unknown): unknown {
+  const code = (error as { cause?: { code?: string } })?.cause?.code ?? (error as { code?: string })?.code;
+  // Preserve fixed transport evidence without storing arbitrary cause messages or network details.
+  return ["UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET"].includes(code ?? "")
+    ? new Error(`${String(error)} [${code}]`, { cause: error }) : error;
+}
+
 export async function chatJson<S extends z.ZodType>(opts: ChatJsonOptions<S>): Promise<ChatJsonResult<z.infer<S>>> {
   const spec = MODELS[opts.model];
   if (!spec) throw new Error(`Unknown model ${opts.model}`);
@@ -188,19 +196,25 @@ export async function chatJson<S extends z.ZodType>(opts: ChatJsonOptions<S>): P
     },
     async () => {
       const started = Date.now();
-      let res: Response;
+      // The receipt's existing AbortSignal bounds the whole request, including its body. Override
+      // dispatch options too: fetch/client defaults can otherwise end a long CLI call at 300s.
+      // Compose the current dispatcher to retain its connection pool and proxy configuration.
+      const dispatcher = getGlobalDispatcher().compose((dispatch) => (options, handler) =>
+        dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler));
+      let res: Awaited<ReturnType<typeof undiciFetch>>;
       try {
-        res = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
+        res = await undiciFetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
           body: JSON.stringify(body),
           signal: AbortSignal.timeout(Math.max(opts.timeoutMs ?? 120_000, spec.service === "llm" ? config.llmTimeoutMs : 0)),
+          dispatcher,
         });
       } catch (error) {
         if (isConnectFailure(error)) throw new ProviderRejectedError(`connect failed: ${String(error)}`, null, true);
-        throw error;
+        throw withTransportCode(error);
       }
-      const text = await res.text();
+      const text = await res.text().catch((error: unknown) => { throw withTransportCode(error); });
       if (res.headers.get("x-provider-outcome") === "unknown") throw new Error("Provider outcome unknown; do not retry automatically");
       if (!res.ok) {
         const retryable = res.status === 429 || res.status >= 500;

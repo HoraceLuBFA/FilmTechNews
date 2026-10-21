@@ -54,6 +54,9 @@ class WatchdogTests(unittest.TestCase):
                     'diagnosis': {'state': 'stopped', 'reason': '诊断未取得结果', 'prompt': 'must-not-publish'},
                     'fixedRecovery': {'state': 'waiting', 'checkedAt': '2026-10-20T03:59:00Z',
                                       'nextCheckAt': '2026-10-20T04:09:00Z', 'error': 'must-not-publish'},
+                    'degradation': {'state': 'persistent_model_failures', 'since': '2026-10-20T01:00:00Z',
+                                    'elapsedMinutes': 180, 'recentUnknown': 1, 'recentReleased': 2,
+                                    'providerError': 'must-not-publish'},
                     'issues': ['本小时模型调用累计失败达到三次或存在未知结果'],
                     'events': [{'id': str(n), 'startedAt': '2026-10-20T03:00:00Z',
                                 'stage': 'recovered', 'issues': ['请求结果待确认'], 'diagnosis': 'must-not-publish'}
@@ -64,6 +67,8 @@ class WatchdogTests(unittest.TestCase):
             self.assertEqual(summary['recovery']['manual'], 1)
             self.assertEqual(summary['diagnosis']['state'], 'stopped')
             self.assertEqual(summary['fixedRecovery']['state'], 'waiting')
+            self.assertEqual(summary['degradation'], {'state': 'persistent_model_failures', 'since': '2026-10-20T01:00:00Z',
+                                                     'elapsedMinutes': 180, 'recentUnknown': 1, 'recentReleased': 2})
             self.assertEqual(len(summary['events']), 40)
             self.assertEqual(summary['events'][0]['id'], '5')
             self.assertNotIn('must-not-publish', json.dumps(summary))

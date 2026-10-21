@@ -87,6 +87,14 @@ export function publicRepairSummary(state, now=Date.now()) {
     'waitingCooldown','awaitingHealthyModel','retryExhausted','revisionMismatch','unsupported','recentUnknown','recentReleased','recentFailed']
     .filter(k=>Number.isSafeInteger(state.recovery[k])&&state.recovery[k]>=0).map(k=>[k,state.recovery[k]])):null,scan=state.receiptRecovery;
   if(recovery)recovery.nextEligibleAt=Number.isFinite(Date.parse(state.recovery.nextEligibleAt))?state.recovery.nextEligibleAt:null;
+  const waitingAt=typeof state.active?.waitingSince==='string'?Date.parse(state.active.waitingSince):NaN;
+  // Beyond the longest cooldown (120m), recovery scan (10m) and watchdog sample (5m), recent lost attempts show continuing degradation.
+  const degradation=waiting && Number.isFinite(waitingAt) && now-waitingAt>=135*60_000
+    && state.recovery?.controlled===true && recovery?.manual===0 && recovery?.unrelatedFailed===0
+    && Number.isSafeInteger(recovery?.recentUnknown) && Number.isSafeInteger(recovery?.recentReleased)
+    && recovery.recentUnknown+recovery.recentReleased>0
+    ? {state:'persistent_model_failures',since:new Date(waitingAt).toISOString(),elapsedMinutes:Math.floor((now-waitingAt)/60_000),
+      recentUnknown:recovery.recentUnknown,recentReleased:recovery.recentReleased}:null;
   const events=[...state.history,...(state.active?[state.active]:[])].slice(-40).map(x=>({
     id:x.id,startedAt:x.startedAt,finishedAt:x.finishedAt??null,clearedAt:x.clearedAt??null,stage:x.stage,
     issues:(x.issues??[]).map(redact),automatic:x.automatic??null,
@@ -95,7 +103,7 @@ export function publicRepairSummary(state, now=Date.now()) {
     incidentId:i?.id??null,startedAt:i?.startedAt??null,finishedAt:i?.finishedAt??null,result:i?.result??null,
     calls:i?.calls??0,modelRequests:i?.modelRequests??null,rounds:i?.rounds??0,issues:(i?.issues??[]).map(redact),mailPending:pending.length,
     mailFailed:pending.some(j=>(j.attempts??0)>0),mailOk:state.outbox.at(-1)?.sentAt?true:pending.some(j=>(j.attempts??0)>0)?false:null,
-    recovery,diagnosis:{state:blocked||i?.diagnostic?.state==='stopped'?'stopped':waiting?'idle':i?.stage==='diagnosing'?'running':state.active?'needed':'idle',
+    recovery,degradation,diagnosis:{state:blocked||i?.diagnostic?.state==='stopped'?'stopped':waiting?'idle':i?.stage==='diagnosing'?'running':state.active?'needed':'idle',
       reason:blocked??i?.diagnostic?.reason??(waiting?'已知回执按固定规则等待，无需模型诊断':null)},
     fixedRecovery:{state:scan?.running?'running':scan?.error?'unavailable':waiting?'waiting':'idle',
       checkedAt:scan?.attemptedAt?new Date(scan.attemptedAt).toISOString():null,

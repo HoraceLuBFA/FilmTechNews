@@ -120,6 +120,48 @@ test('public repair status whitelists recovery fields and does not publish diagn
   assert.equal(s.recovery.secret,undefined);assert.ok(!JSON.stringify(s).includes('raw model evidence'));
 });
 
+test('persistent model degradation starts at 135 minutes and keeps released recent failures visible',()=>{
+  const now=Date.parse('2026-10-21T08:00:00Z'),since=new Date(now-135*60_000).toISOString();
+  const state={active:{stage:'waiting_recovery',waitingSince:since},history:[],outbox:[],
+    recovery:{controlled:true,manual:0,unrelatedFailed:0,recentUnknown:1,recentReleased:0,secret:'private'}};
+  const original=JSON.stringify(state);
+  for(const elapsed of [30*60_000,120*60_000,135*60_000-1]){
+    const shorter={...state,active:{...state.active,waitingSince:new Date(now-elapsed).toISOString()}};
+    assert.equal(publicRepairSummary(shorter,now).degradation,null);
+  }
+  assert.deepEqual(publicRepairSummary(state,now).degradation,{state:'persistent_model_failures',since,
+    elapsedMinutes:135,recentUnknown:1,recentReleased:0});
+  assert.equal(JSON.stringify(state),original,'public status is observational');
+  state.recovery.recentUnknown=0;state.recovery.recentReleased=1;
+  const released=publicRepairSummary(state,now).degradation;
+  assert.equal(released.state,'persistent_model_failures');
+  assert.equal(released.recentUnknown+released.recentReleased,1);
+  assert.deepEqual(Object.keys(released).sort(),['elapsedMinutes','recentReleased','recentUnknown','since','state']);
+});
+
+test('degradation clears after recovery and is absent for missing or unrelated evidence',()=>{
+  const now=Date.parse('2026-10-21T08:00:00Z');
+  const base={active:{stage:'waiting_recovery',waitingSince:new Date(now-3*3600_000).toISOString()},history:[],outbox:[],
+    recovery:{controlled:true,manual:0,unrelatedFailed:0,recentUnknown:1,recentReleased:0}};
+  for(const stage of ['observing','escalated','recovered'])assert.equal(publicRepairSummary({...base,active:{...base.active,stage}},now).degradation,null);
+  for(const waitingSince of [undefined,null,'invalid',new Date(now+60_000).toISOString()])
+    assert.equal(publicRepairSummary({...base,active:{...base.active,waitingSince}},now).degradation,null);
+  for(const recovery of [{...base.recovery,controlled:false},{...base.recovery,manual:1},{...base.recovery,unrelatedFailed:1},
+    {...base.recovery,recentUnknown:0,recentReleased:0},{...base.recovery,recentUnknown:undefined},
+    {...base.recovery,recentUnknown:-1},{...base.recovery,recentReleased:'1'},null])
+    assert.equal(publicRepairSummary({...base,recovery},now).degradation,null);
+  assert.equal(publicRepairSummary({...base,active:null,history:[{...base.active,stage:'recovered'}]},now).degradation,null);
+});
+
+test('persistent waiting status adds no diagnosis, recovery permission, notification or controller stage',async()=>{
+  const h=receiptHarness();await confirmed(h);h.advance(135*60_000);await h.controller.tick();
+  const before=JSON.stringify(h.controller.state),summary=publicRepairSummary(h.controller.state,h.io.now());
+  assert.equal(summary.degradation.state,'persistent_model_failures');
+  assert.equal(summary.stage,'waiting_recovery');assert.equal(summary.fixedRecovery.state,'waiting');
+  assert.equal(h.seen.plans,0);assert.equal(h.seen.operations,0);assert.equal(h.seen.mails.length,0);
+  assert.equal(h.seen.recoveries??0,0);assert.equal(JSON.stringify(h.controller.state),before);
+});
+
 test('healthy site and short transient faults do not invoke a model or send mail',async()=>{
   const h=harness({healthy:true});await h.controller.tick();assert.equal(h.seen.plans,0);
   h.setHealthy(false);await h.controller.tick();h.advance(120_000);h.setHealthy(true);await h.controller.tick();

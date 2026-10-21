@@ -30,9 +30,10 @@ const server = createServer(async (req, res) => {
   const started = Date.now();
   try {
     const result = await codexCompletion(body.messages, { model, timeoutMs, binary: process.env.CODEX_BINARY || 'codex' });
+    console.error(JSON.stringify({ event: 'codex-observation', outcome: 'received', elapsedMs: Date.now() - started, progress: result.progress }));
     reply(200, { id: `codex-${randomUUID()}`, model, choices: [{ message: { role: 'assistant', content: result.content }, finish_reason: 'stop' }], usage: result.usage, provider: 'codex-chatgpt', cost: null });
   } catch (error) {
-    console.error(JSON.stringify({ event: 'codex-outcome-unknown', reason: error instanceof CodexOutcomeError ? error.reason : 'spawn', exitCode: error instanceof CodexOutcomeError ? error.exitCode : null, diagnostic: error instanceof CodexOutcomeError ? error.diagnostic : 'spawn', elapsedMs: Date.now() - started }));
+    console.error(JSON.stringify({ event: 'codex-outcome-unknown', reason: error instanceof CodexOutcomeError ? error.reason : 'spawn', exitCode: error instanceof CodexOutcomeError ? error.exitCode : null, diagnostic: error instanceof CodexOutcomeError ? error.diagnostic : 'spawn', elapsedMs: Date.now() - started, progress: error.progress ?? null }));
     // A killed or failed CLI may already have consumed quota. Receipts must not auto-retry it.
     reply(502, { error: 'Codex result unavailable; inspect the receipt before retrying' }, { 'x-provider-outcome': 'unknown' });
   } finally { active--; }

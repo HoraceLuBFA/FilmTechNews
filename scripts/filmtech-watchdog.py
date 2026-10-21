@@ -247,6 +247,7 @@ def repair_summary(config, now):
         summary = {k: data[k] for k in fields if k in data}
         for name, keys in {
             'recovery': ['pending','eligible','cooling','manual','nextEligibleAt'],
+            'degradation': ['state','since','elapsedMinutes','recentUnknown','recentReleased'],
             'diagnosis': ['state','reason'],
             'fixedRecovery': ['state','checkedAt','nextCheckAt'],
         }.items():
