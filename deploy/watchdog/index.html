@@ -34,7 +34,7 @@ function serviceState(s){
  return {healthy,label:healthy?'服务检查正常':'服务检查未通过'};
 }
 function recoveryPresentation(s,repair,stale){
- const services=serviceState(s),r=repair?.recovery||{},fixed=repair?.fixedRecovery||{},diagnosis=repair?.diagnosis||{};
+ const active=repair&&!['idle','recovered'].includes(repair.stage),services=serviceState(s),r=active&&repair.recovery||{},fixed=active&&repair.fixedRecovery||{},diagnosis=repair?.diagnosis||{};
  if(stale)return {label:'采样已过期，请检查监工',detail:'当前状态缺少十五分钟内的有效采样。',warn:true};
  if(!services.healthy)return {label:'服务检查未通过',detail:s.processing?.detail||'请查看服务检查与具体异常。',warn:true};
  const available=repair?.available===true,manual=(r.manual||0)>0||(s.queue?.paused||0)>0;
@@ -42,7 +42,7 @@ function recoveryPresentation(s,repair,stale){
  if(available&&fixed.state==='unavailable')return {label:'自动恢复通道不可用',detail:'固定恢复检查暂未取得有效结果；原异常保留，请查看通道与具体异常。',warn:true};
  const waitingDetail=`待确认请求 ${value(r.pending)} 个，可恢复 ${value(r.eligible)} 个，冷却等待 ${value(r.cooling)} 个。原异常保留，恢复结果以独立验收为准。`;
  if(available&&repair.stage==='waiting_recovery'&&repair.degradation?.state==='persistent_model_failures')return {label:'模型请求持续异常',detail:`已等待 ${value(repair.degradation.elapsedMinutes)} 分钟，最近一小时仍观察到新失败请求（未知 ${value(repair.degradation.recentUnknown)} 个、已按规则释放 ${value(repair.degradation.recentReleased)} 个）。固定恢复规则仍在执行，当前按冷却条件继续检查；具体原因尚未确定。`+waitingDetail,resumeAt:fixed.nextCheckAt||r.nextEligibleAt,warn:true};
- if(available&&((r.eligible||0)+(r.cooling||0)>0||repair.stage==='waiting_recovery'))return {label:fixed.state==='running'?'正在自动恢复':'等待自动恢复',detail:waitingDetail,resumeAt:fixed.nextCheckAt||r.nextEligibleAt,warn:true};
+ if(available&&repair.stage==='waiting_recovery')return {label:fixed.state==='running'?'正在自动恢复':'等待自动恢复',detail:waitingDetail,resumeAt:fixed.nextCheckAt||r.nextEligibleAt,warn:true};
  if(repair?.stage==='escalated')return {label:'需要人工核查',detail:diagnosis.reason||'自动诊断已停止，请查看具体异常与固定恢复通道状态。',warn:true};
  if((s.problems||[]).length)return {label:'业务处理存在异常',detail:s.processing?.detail||'服务检查通过，仍有请求、材料或信源问题需要处理。',warn:true};
  return {label:s.processing?.label||'等待新一轮采样',detail:s.processing?.detail||'',resumeAt:s.processing?.resume_at,warn:s.processing?.code==='daily_limit'};

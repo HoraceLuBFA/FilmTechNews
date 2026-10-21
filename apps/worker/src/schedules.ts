@@ -2,6 +2,7 @@
 import type { PgBoss } from "pg-boss";
 import { FEATURES } from "@aihot/industry/features";
 import { credential } from "@aihot/backend/config";
+import { sql } from "@aihot/backend/db";
 import { ensureQueue, recordRun } from "@aihot/backend/jobs/queue";
 import { sweepUnprocessed } from "@aihot/backend/jobs/content";
 import { translatePending } from "@aihot/backend/editorial/translate";
@@ -23,7 +24,7 @@ import { autoReleaseUnknownReceipts } from "@aihot/backend/admin/runs";
 import { forwardPendingFeedback } from "@aihot/backend/operations/feedback";
 import { backupConfigured, runBackup } from "@aihot/backend/operations/backup";
 import { sourceHealthWeekly } from "@aihot/backend/operations/reports";
-import { markStalePendingReceipts } from "@aihot/backend/providers/receipts";
+import { BudgetExceededError, markStalePendingReceipts } from "@aihot/backend/providers/receipts";
 import { markStaleDeliveries } from "@aihot/backend/notify/deliver";
 import { retryPendingImages } from "@aihot/backend/media/health";
 
@@ -106,7 +107,19 @@ export async function registerSchedules(boss: PgBoss) {
     await ensureQueue(queue, { policy: "singleton", retryLimit: 1, expireInSeconds: 3600 });
     await boss.schedule(queue, s.cron, {}, { tz: "Asia/Shanghai", missed: s.missed ?? "skip" });
     // Schedules fire at minute boundaries; a 15 s pickup keeps them on time with a third of the polling.
-    await boss.work(queue, { pollingIntervalSeconds: 15 }, async () => recordRun(s.name, s.run));
+    await boss.work(queue, { pollingIntervalSeconds: 15 }, async () => recordRun(s.name, async () => {
+      try { return await s.run(); }
+      catch (error) {
+        if (!(error instanceof BudgetExceededError)) throw error;
+        const seconds = Math.max(1, Math.ceil(error.retryAfterSeconds));
+        const retryAt = new Date(Date.now() + seconds * 1000);
+        // The queue serializes active runs; keep only one marked continuation across cron arrivals.
+        const [waiting] = await sql`SELECT id FROM pgboss.job WHERE name=${queue}
+          AND state IN ('created','retry') AND data='{"waiting":true}'::jsonb LIMIT 1`;
+        if (!waiting) await boss.send(queue, { waiting: true }, { startAfter: retryAt });
+        return { state: "waiting", retryAt: retryAt.toISOString() };
+      }
+    }));
   }
   // A schedule removed from the table (a module switched off) must not keep firing from an earlier run.
   const names = new Set(SCHEDULES.map((s) => `cron.${s.name}`));

@@ -17,6 +17,8 @@ export class CodexOutcomeError extends Error {
 const EVENT_TYPES = new Set(['thread.started', 'turn.started', 'turn.completed', 'turn.failed', 'item.started', 'item.updated', 'item.completed', 'error']);
 const TEXT_ITEM_TYPES = new Set(['agent_message', 'reasoning', 'error']);
 const EXIT_GRACE_MS = 5_000;
+const DIAGNOSTICS = ['rate-limit', 'authentication', 'model-unavailable', 'upstream-server', 'transport', 'configuration', 'unclassified'];
+const MAX_ADMISSION_DELAY_MS = 3_600_000;
 // This counts fixed recovery markers, not requests or provider attempts. Only the count leaves here.
 const RECOVERY_MARKERS = /\breconnecting\b|\bretrying\b/gi;
 
@@ -42,7 +44,7 @@ export function failureDiagnostic(value) {
 }
 
 // Use the official CLI's managed login; never read, copy or implement OAuth tokens here.
-export async function codexCompletion(messages, { model, timeoutMs = 110_000, binary = 'codex', reasoningEffort = 'medium' } = {}) {
+export async function codexCompletion(messages, { model, timeoutMs = 110_000, binary = 'codex', reasoningEffort = 'medium', onAdmission } = {}) {
   if (!model || !Array.isArray(messages) || messages.some(m => !['system', 'user'].includes(m.role) || typeof m.content !== 'string')) {
     throw new Error('Only system/user text messages and an explicit model are supported');
   }
@@ -65,6 +67,10 @@ export async function codexCompletion(messages, { model, timeoutMs = 110_000, bi
   for (const key of ['PATH', 'HOME', 'USER', 'TMPDIR', 'LANG', 'CODEX_HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  // The pinned CLI hides its first WebSocket retry from JSONL. This one engine target emits the
+  // selected wait immediately; parse it in memory without exporting its original error text.
+  env.RUST_LOG = 'codex_core::responses_retry=warn';
+  env.NO_COLOR = '1';
   try {
     return await new Promise((resolve, reject) => {
       const child = spawn(binary, args, { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
@@ -72,7 +78,8 @@ export async function codexCompletion(messages, { model, timeoutMs = 110_000, bi
       const progress = { firstEventMs: null, turnStartedMs: null, agentMessageMs: null, turnCompletedMs: null,
         lastEventType: null, eventCount: 0, turnCompleted: false, turnFailed: false,
         unexpectedToolActivity: false, stdoutBytes: 0, stderrBytes: 0, transportRecoveryCount: 0, exitGraceUsed: false };
-      let lineBuffer = '', stderrTail = '';
+      let lineBuffer = '', stderrTail = '', stderrLine = '', discardStderrLine = false;
+      let stderrDiagnostic = 'unclassified';
       const elapsed = () => Math.max(0, Date.now() - started);
       const markers = value => typeof value === 'string' ? [...value.matchAll(RECOVERY_MARKERS)].length : 0;
       const observeLine = line => {
@@ -104,9 +111,35 @@ export async function codexCompletion(messages, { model, timeoutMs = 110_000, bi
         for (const match of combined.matchAll(RECOVERY_MARKERS)) {
           if (match.index + match[0].length > stderrTail.length) progress.transportRecoveryCount++;
         }
+        const label = failureDiagnostic(combined);
+        if (DIAGNOSTICS.indexOf(label) < DIAGNOSTICS.indexOf(stderrDiagnostic)) stderrDiagnostic = label;
         stderrTail = combined.slice(-32);
+        for (const part of value.split(/(?<=\n)/)) {
+          const complete = part.endsWith('\n');
+          if (!discardStderrLine) stderrLine += part;
+          if (stderrLine.length > 8192) { stderrLine = ''; discardStderrLine = true; }
+          if (!complete) continue;
+          if (!discardStderrLine) {
+            const line = stderrLine.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
+            // Accept only the CLI engine's rate-limit sampling WARN, never source/answer text,
+            // arbitrary diagnostics, or an incomplete log line. Unknown formats fail closed.
+            const match = line.match(/^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})\s+WARN\s+.*?\bcodex_core::responses_retry:\s+stream disconnected - retrying sampling request \((\d+)\/(\d+) in (\d+(?:\.\d+)?)(ns|µs|us|ms|s)\)\.\.\.\s+(.*)$/);
+            if (match && /(?:^|\s)sampling_error=rate limit exceeded:/.test(match[5])) {
+              const attempt = Number(match[1]), maximum = Number(match[2]);
+              const delay = Number(match[3]) * ({ ns: 0.000001, 'µs': 0.001, us: 0.001, ms: 1, s: 1000 }[match[4]]);
+              if (attempt >= 1 && attempt <= maximum && maximum <= 100 && Number.isFinite(delay) && delay >= 1 && delay <= MAX_ADMISSION_DELAY_MS) {
+                const observed = Date.now();
+                try {
+                  const pending = onAdmission?.({ retryAt: new Date(observed + Math.ceil(delay)).toISOString(), observedAt: new Date(observed).toISOString() });
+                  pending?.catch?.(() => {});
+                } catch { /* An observation callback must not cancel an already dispatched request. */ }
+              }
+            }
+          }
+          stderrLine = ''; discardStderrLine = false;
+        }
       };
-      let stdout = '', stderr = '', overflow = false, timedOut = false;
+      let stdout = '', overflow = false, timedOut = false;
       const kill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
       const expire = () => { timedOut = true; kill(); };
       let graceTimer, graceStdoutLength = 0;
@@ -132,7 +165,7 @@ export async function codexCompletion(messages, { model, timeoutMs = 110_000, bi
       });
       child.stderr.on('data', data => {
         progress.stderrBytes += data.length;
-        const text = stderrDecoder.write(data); stderr = (stderr + text).slice(-32_000); observeStderr(text);
+        observeStderr(stderrDecoder.write(data));
       });
       child.stdin.on('error', () => {});
       child.once('error', err => { clearTimeout(timer); clearTimeout(graceTimer); reject(Object.assign(err, { progress: { ...progress } })); });
@@ -141,7 +174,7 @@ export async function codexCompletion(messages, { model, timeoutMs = 110_000, bi
         clearTimeout(graceTimer);
         const stdoutEnd = stdoutDecoder.end(), stderrEnd = stderrDecoder.end();
         stdout += stdoutEnd; observeStdout(stdoutEnd); observeLine(lineBuffer); lineBuffer = '';
-        stderr = (stderr + stderrEnd).slice(-32_000); observeStderr(stderrEnd);
+        observeStderr(stderrEnd);
         const errors = stdout.split('\n').flatMap(line => {
           try {
             const event = JSON.parse(line);
@@ -149,7 +182,8 @@ export async function codexCompletion(messages, { model, timeoutMs = 110_000, bi
               : event.type === 'turn.failed' ? [String(event.error?.message ?? '')] : [];
           } catch { return []; }
         });
-        const diagnostic = failureDiagnostic(errors.join('\n') + '\n' + stderr);
+        const stdoutDiagnostic = failureDiagnostic(errors.join('\n'));
+        const diagnostic = DIAGNOSTICS.indexOf(stdoutDiagnostic) < DIAGNOSTICS.indexOf(stderrDiagnostic) ? stdoutDiagnostic : stderrDiagnostic;
         if (timedOut || overflow || code !== 0) return reject(new CodexOutcomeError(timedOut ? 'timeout' : overflow ? 'output-limit' : 'exit', code, diagnostic, { ...progress }));
         try {
           const parsed = parseCompletedOutput(stdout);

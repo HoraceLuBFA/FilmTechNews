@@ -82,10 +82,10 @@ export function diagnosisBlocked(state, now) {
 }
 export function publicRepairSummary(state, now=Date.now()) {
   const i=state.active??state.history.at(-1),pending=state.outbox.filter(j=>!j.sentAt);
-  const blocked=diagnosisBlocked(state,now),waiting=state.active?.stage==='waiting_recovery';
-  const recovery=state.recovery?Object.fromEntries(['pending','eligible','cooling','manual','totalUnknown','linkedFailed','unrelatedFailed',
+  const active=state.active&&state.active.stage!=='recovered',blocked=diagnosisBlocked(state,now),waiting=active&&state.active.stage==='waiting_recovery';
+  const recovery=active&&state.recovery?Object.fromEntries(['pending','eligible','cooling','manual','totalUnknown','linkedFailed','unrelatedFailed',
     'waitingCooldown','awaitingHealthyModel','retryExhausted','revisionMismatch','unsupported','recentUnknown','recentReleased','recentFailed']
-    .filter(k=>Number.isSafeInteger(state.recovery[k])&&state.recovery[k]>=0).map(k=>[k,state.recovery[k]])):null,scan=state.receiptRecovery;
+    .filter(k=>Number.isSafeInteger(state.recovery[k])&&state.recovery[k]>=0).map(k=>[k,state.recovery[k]])):null,scan=active?state.receiptRecovery:null;
   if(recovery)recovery.nextEligibleAt=Number.isFinite(Date.parse(state.recovery.nextEligibleAt))?state.recovery.nextEligibleAt:null;
   const waitingAt=typeof state.active?.waitingSince==='string'?Date.parse(state.active.waitingSince):NaN;
   // Beyond the longest cooldown (120m), recovery scan (10m) and watchdog sample (5m), recent lost attempts show continuing degradation.

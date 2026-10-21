@@ -159,9 +159,9 @@ export async function operation(config, action, snapshot) {
     if (action.type==='restart_bridge' && snapshot.services?.codex && !snapshot.usage?.unknown_hour) throw new Error('no bridge fault justifies a restart');
     const worker = await inspect('filmtechnews-worker-1');
     const running = worker?.State.Running;
-    if (running) await command(['docker','stop','--time','390','filmtechnews-worker-1'], { timeout: 405_000 });
+    if (running) await command(['docker','stop','--time','450','filmtechnews-worker-1'], { timeout: 465_000 });
     try {
-      if (action.type === 'restart_bridge') await command(['systemctl','restart','filmtech-codex.service'], { timeout: 360_000 });
+      if (action.type === 'restart_bridge') await command(['systemctl','restart','filmtech-codex.service'], { timeout: 405_000 });
     } finally { if (running) await command(['docker','start','filmtechnews-worker-1'],{cleanup:true}); }
     return;
   }

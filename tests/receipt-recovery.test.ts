@@ -36,6 +36,9 @@ test('every article analysis step and the legacy purpose resume after automatic 
     const first = await paidRequest(settled, async () => { sent++; return { response: { ok: true } }; });
     const result = await autoReleaseUnknownReceipts();
     assert.equal(result.requeued, 1, purpose);
+    const [attempt] = await sql`SELECT error FROM receipt_attempts WHERE receipt_id=${id} AND attempt=1`;
+    assert.match(attempt!.error, /^自动放行：/);
+    assert.match(attempt!.error, /原始错误：Error: socket hang up$/);
     const [article] = await sql`SELECT processing_state, processing_attempts, processing_error, processing_retry_at FROM articles WHERE id = ${articleId}`;
     assert.deepEqual(article, { processing_state: 'new', processing_attempts: 0, processing_error: null, processing_retry_at: null });
     const jobs = await sql`SELECT data FROM pgboss.job WHERE name = 'content.analyze' AND data->>'articleId' = ${articleId}`;
@@ -156,6 +159,7 @@ test('healthy service allows one delayed recovery of the current article, with n
   const attempts = await sql`SELECT attempt,error FROM receipt_attempts WHERE receipt_id=${id} ORDER BY attempt`;
   assert.match(attempts[0]!.error, /^自动放行/);
   assert.match(attempts[1]!.error, /^延迟自动放行/);
+  assert.match(attempts[1]!.error, /原始错误：response lost$/);
   await sql`UPDATE receipts SET status='unknown',attempts=3,updated_at=now()-interval '3 hours' WHERE id=${id}`;
   await sql`INSERT INTO receipt_attempts(receipt_id,attempt,service,model,status) VALUES(${id},3,'llm',${model},'unknown')`;
   await sql`UPDATE articles SET processing_state='failed',processing_error=${`receipt ${id} outcome unknown`} WHERE id=${articleId}`;

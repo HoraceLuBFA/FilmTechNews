@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 import urllib.request
@@ -14,14 +15,28 @@ ROOT = Path(__file__).resolve().parents[1]
 SQL = """
 WITH expected AS (SELECT * FROM jsonb_each_text(:'expected_reports'::jsonb)),
 g AS (SELECT value FROM settings WHERE key='llm_budget_grace'),
+failed_models AS (SELECT model,count(*) AS failures,max(coalesce(finished_at,started_at)) AS latest_failure_at
+ FROM receipt_attempts WHERE service='llm' AND origin='live' AND started_at>now()-interval '1 hour'
+   AND status='failed' AND coalesce(error,'') NOT LIKE 'upstream admission deferred%' GROUP BY model),
 usage AS (SELECT count(*) FILTER(WHERE a.id>coalesce((SELECT (value->>'baselineMaxId')::bigint FROM g),0)) AS day,
- count(*) FILTER(WHERE a.started_at>now()-interval '1 hour' AND a.status<>'failed') AS hour,
- count(*) FILTER(WHERE a.started_at>now()-interval '1 hour' AND a.status<>'failed' AND left(r.purpose,7)<>'report_') AS content_hour,
- count(*) FILTER(WHERE a.started_at>now()-interval '1 hour' AND a.status='failed') AS failed_hour,
+ count(*) FILTER(WHERE a.started_at>now()-interval '1 hour' AND (a.status<>'failed' OR a.error LIKE '自动放行：%'
+   OR a.error LIKE '延迟自动放行：%' OR a.error LIKE '人工核对：供应商已计费%')) AS hour,
+ count(*) FILTER(WHERE a.started_at>now()-interval '1 hour' AND (a.status<>'failed' OR a.error LIKE '自动放行：%'
+   OR a.error LIKE '延迟自动放行：%' OR a.error LIKE '人工核对：供应商已计费%') AND left(r.purpose,7)<>'report_') AS content_hour,
+ count(*) FILTER(WHERE a.started_at>now()-interval '1 hour' AND a.status='failed'
+   AND coalesce(a.error,'') NOT LIKE 'upstream admission deferred%') AS failed_hour,
+ (SELECT coalesce(sum(f.failures),0)::int FROM failed_models f WHERE NOT EXISTS (
+   SELECT 1 FROM receipt_attempts healthy WHERE healthy.service='llm' AND healthy.origin='live'
+     AND healthy.model IS NOT DISTINCT FROM f.model AND healthy.status='received' AND healthy.finished_at IS NOT NULL
+     AND healthy.finished_at>=healthy.started_at AND healthy.started_at>f.latest_failure_at)) AS unresolved_failed_hour,
+ (SELECT max(latest_failure_at) FROM failed_models) AS last_failure_at,
+ max(a.finished_at) FILTER(WHERE a.status='received') AS last_success_at,
  count(*) FILTER(WHERE a.started_at>now()-interval '1 hour' AND a.status='unknown') AS unknown_hour,
  count(*) FILTER(WHERE a.status='pending') AS pending_calls,
- min(a.started_at) FILTER(WHERE a.status<>'failed' AND a.started_at>now()-interval '1 hour') + interval '1 hour' AS hour_release_at,
- min(a.started_at) FILTER(WHERE a.status<>'failed' AND a.started_at>now()-interval '1 hour' AND left(r.purpose,7)<>'report_') + interval '1 hour' AS content_release_at,
+ min(a.started_at) FILTER(WHERE (a.status<>'failed' OR a.error LIKE '自动放行：%'
+   OR a.error LIKE '延迟自动放行：%' OR a.error LIKE '人工核对：供应商已计费%') AND a.started_at>now()-interval '1 hour') + interval '1 hour' AS hour_release_at,
+ min(a.started_at) FILTER(WHERE (a.status<>'failed' OR a.error LIKE '自动放行：%'
+   OR a.error LIKE '延迟自动放行：%' OR a.error LIKE '人工核对：供应商已计费%') AND a.started_at>now()-interval '1 hour' AND left(r.purpose,7)<>'report_') + interval '1 hour' AS content_release_at,
  min(a.started_at) FILTER(WHERE a.id>coalesce((SELECT (value->>'baselineMaxId')::bigint FROM g),0)) + interval '1 day' AS day_release_at,
  count(*) FILTER(WHERE a.status='pending' AND a.started_at<now()-interval '10 minutes') AS stale_calls
  FROM receipt_attempts a JOIN receipts r ON r.id=a.receipt_id
@@ -106,7 +121,9 @@ def problems(s):
     u = s['usage']
     if s['daily_limit'] != 1000: found.append('日常调用基准偏离已确认的1000次')
     if u['stale_calls']: found.append('模型请求超过十分钟仍未返回')
-    if u.get('failed_hour', 0) >= 3 or u.get('unknown_hour', 0): found.append('本小时模型调用累计失败达到三次或存在未知结果')
+    unresolved = u.get('unresolved_failed_hour')
+    if not isinstance(unresolved, int) or unresolved < 0: unresolved = u.get('failed_hour', 0)
+    if unresolved >= 3 or u.get('unknown_hour', 0): found.append('本小时模型调用累计失败达到三次或存在未知结果')
     if s.get('queue', {}).get('failed', 0): found.append('有失败材料尚未恢复，请检查处理队列')
     if s.get('queue', {}).get('paused', 0): found.append('有文章触发循环保护，已暂缓处理；其他新稿继续运行')
     if s['waiting'] and u['day'] >= s['daily_limit']: found.append('日常滚动额度耗尽，材料仍在等待')
@@ -130,6 +147,21 @@ def problems(s):
             found.append({'daily': '日报', 'weekly': '周报', 'monthly': '月报'}[kind] + '未按期生成')
     return found
 
+def admission_status(now):
+    """Read only the bridge's safe, current admission deadline; never infer it from elapsed time."""
+    try:
+        data = json.loads((ROOT / '.data/codex-admission.json').read_text(encoding='utf-8'))
+        if not isinstance(data.get('model'), str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', data['model']): return None
+        stamps = {}
+        for key in ['retryAt', 'observedAt']:
+            value = data[key]
+            if not isinstance(value, str): return None
+            form = '%Y-%m-%dT%H:%M:%S.%fZ' if '.' in value else '%Y-%m-%dT%H:%M:%SZ'
+            stamps[key] = dt.datetime.strptime(value, form).replace(tzinfo=dt.timezone.utc)
+        if not (stamps['observedAt'] <= now + dt.timedelta(seconds=60) and stamps['observedAt'] < stamps['retryAt'] and now < stamps['retryAt']): return None
+        return {key: data[key] for key in ['model', 'retryAt', 'observedAt']}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): return None
+
 def processing_status(s):
     """Explain aggregate queue state without exposing provider errors or article contents."""
     result = {'code': 'unavailable', 'label': '运行异常', 'detail': '服务或数据库检查未通过，请查看异常提示。', 'resume_at': None}
@@ -140,6 +172,10 @@ def processing_status(s):
     pending = q.get('pending', s.get('waiting', 0))
     if u.get('stale_calls') or u.get('unknown_hour'):
         result['detail'] = '模型请求超时或结果待确认，请查看异常提示。'; return result
+    if s.get('admission') and (pending or u.get('pending_calls')) and not problems(s):
+        return {'code': 'waiting_admission', 'label': '等待模型准入',
+                'detail': '已观察到上游准入等待；新请求按建议期限等待，已有请求继续执行，采集与其他任务继续运行。',
+                'resume_at': s['admission']['retryAt']}
     if u.get('pending_calls', 0):
         return {'code': 'processing', 'label': '正在处理', 'detail': '{} 个模型请求在途，采集与摘要任务继续运行。'.format(u['pending_calls']), 'resume_at': None}
     if not pending and q.get('paused', 0) and not q.get('failed', 0):
@@ -206,6 +242,7 @@ def snapshot(now):
     if r.returncode == 0:
         try: s.update(json.loads(r.stdout)); s['db_ok'] = True
         except ValueError: pass
+    s['admission'] = admission_status(now)
     s['problems'] = problems(s)
     s['status'] = 'attention' if s['problems'] else 'ok'
     s['processing'] = processing_status(s)

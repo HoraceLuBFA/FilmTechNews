@@ -34,10 +34,12 @@ export class ReceiptUnknownError extends Error {
 export class ProviderRejectedError extends Error {
   readonly status: number | null;
   readonly retryable: boolean;
-  constructor(message: string, status: number | null, retryable: boolean) {
+  readonly retryAt?: Date;
+  constructor(message: string, status: number | null, retryable: boolean, retryAt?: Date) {
     super(message);
     this.status = status;
     this.retryable = retryable;
+    this.retryAt = retryAt;
   }
 }
 
@@ -84,6 +86,12 @@ interface ReceiptRow {
 
 async function checkBudget(tx: Db, req: ReceiptRequest): Promise<void> {
   const { service } = req;
+  const [admission] = await tx<{ value: { retryAt?: unknown } }[]>`
+    SELECT value FROM settings WHERE key=${`provider.admission:${service}:${req.model ?? ""}`}`;
+  const retryAt = typeof admission?.value?.retryAt === "string" ? Date.parse(admission.value.retryAt) : NaN;
+  if (Number.isFinite(retryAt) && retryAt > Date.now()) {
+    throw new BudgetExceededError(service, "upstream admission", Math.max(1, Math.ceil((retryAt - Date.now()) / 1000)));
+  }
   const [budget] = await tx<{ per_minute: number; per_hour: number; per_day: number }[]>`
     SELECT per_minute, per_hour, per_day FROM budgets WHERE service = ${service}`;
   if (!budget) return; // default rows come with the migrations; a service an operator removed is unlimited
@@ -125,7 +133,10 @@ async function checkBudget(tx: Db, req: ReceiptRequest): Promise<void> {
         FROM receipt_attempts a JOIN receipts r ON r.id = a.receipt_id
         -- A clear provider rejection bought no model work. Keep it in the original
         -- attempt budgets, but do not spend an hourly work slot on a bridge-busy response.
-        WHERE a.service = ${service} AND a.origin = 'live' AND a.status <> 'failed' AND a.started_at > now() - interval '1 hour'
+        -- Released unknowns may already have been billed and retain their original work slot.
+        WHERE a.service = ${service} AND a.origin = 'live'
+          AND (a.status <> 'failed' OR a.error LIKE '自动放行：%' OR a.error LIKE '延迟自动放行：%'
+            OR a.error LIKE '人工核对：供应商已计费%') AND a.started_at > now() - interval '1 hour'
       )
       SELECT count(*) AS total, count(*) FILTER (WHERE NOT report) AS editorial,
         min(started_at) + interval '1 hour' AS total_release,
@@ -200,12 +211,26 @@ export async function paidRequest(req: ReceiptRequest, call: () => Promise<CallO
     outcome = await call();
   } catch (error) {
     const status = error instanceof ProviderRejectedError ? "failed" : "unknown";
+    const deferred = error instanceof ProviderRejectedError && error.retryAt && Number.isFinite(error.retryAt.getTime())
+      ? error.retryAt : null;
+    let deferredUntil = deferred?.getTime() ?? 0;
     // "unknown": the request may have reached the provider (timeout, reset): do not re-send automatically.
-    const message = (error instanceof ProviderRejectedError ? error.message : String(error)).slice(0, 2000);
+    const message = deferred ? "upstream admission deferred" : (error instanceof ProviderRejectedError ? error.message : String(error)).slice(0, 2000);
     await sql.begin(async (tx) => {
+      if (deferred) {
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${"budget:" + req.service}))`;
+        const key = `provider.admission:${req.service}:${req.model ?? ""}`;
+        const [previous] = await tx<{ value: { retryAt?: unknown } }[]>`SELECT value FROM settings WHERE key=${key}`;
+        const old = typeof previous?.value?.retryAt === "string" ? Date.parse(previous.value.retryAt) : NaN;
+        deferredUntil = Math.max(deferred.getTime(), Number.isFinite(old) ? old : 0);
+        const retryAt = new Date(deferredUntil).toISOString();
+        await tx`INSERT INTO settings(key,value) VALUES(${key},${tx.json({ retryAt })})
+          ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`;
+      }
       await tx`UPDATE receipts SET status = ${status}, error = ${message}, updated_at = now() WHERE id = ${receiptId}`;
       await tx`UPDATE receipt_attempts SET status = ${status}, error = ${message}, latency_ms = ${Date.now() - started}, finished_at = now() WHERE id = ${attemptId}`;
     });
+    if (deferred) throw new BudgetExceededError(req.service, "upstream admission", Math.max(1, Math.ceil((deferredUntil - Date.now()) / 1000)));
     throw error;
   }
 

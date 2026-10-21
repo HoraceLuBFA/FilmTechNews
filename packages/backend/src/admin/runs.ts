@@ -107,7 +107,10 @@ async function release(id: number, error: string, actor: string, note: string, b
       if (!article) return null;
     }
     await tx`UPDATE receipts SET status='failed',error=${error},updated_at=now() WHERE id=${id}`;
-    await tx`UPDATE receipt_attempts SET status = 'failed', error = ${error} WHERE receipt_id = ${id} AND status = 'unknown'`;
+    // Keep the initial failure as evidence; the release prefix remains compatible with recovery gates.
+    await tx`UPDATE receipt_attempts SET status = 'failed',
+      error = ${error} || CASE WHEN error IS NULL THEN '' ELSE E'\n原始错误：' || error END
+      WHERE receipt_id = ${id} AND status = 'unknown'`;
     const article = ARTICLE_ANALYSIS_PURPOSES.has(before.purpose) ? /^article:([^@]+)@(\d+)$/.exec(before.subject ?? "") : null;
     let requeued = false;
     if (article) {

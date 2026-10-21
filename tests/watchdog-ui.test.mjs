@@ -49,9 +49,12 @@ test('service availability and bounded recovery waiting do not clear original bu
 });
 
 test('a stopped diagnosis can coexist with fixed recovery and stale automation cannot claim active recovery', () => {
-  const view = ui(), s = sample(), repair = { available: true, stage: 'escalated', recovery: { pending: 1, eligible: 1, cooling: 0, manual: 0 },
+  const view = ui(), s = sample(), repair = { available: true, stage: 'waiting_recovery', recovery: { pending: 1, eligible: 1, cooling: 0, manual: 0 },
     diagnosis: { state: 'stopped', reason: '模型诊断未取得结果' }, fixedRecovery: { state: 'waiting' } };
   assert.equal(view.recoveryPresentation(s, repair, false).label, '等待自动恢复');
+  repair.stage = 'escalated';
+  assert.equal(view.recoveryPresentation(s, repair, false).label, '需要人工核查');
+  repair.stage = 'waiting_recovery';
   repair.fixedRecovery.state = 'unavailable';
   assert.equal(view.recoveryPresentation(s, repair, false).label, '自动恢复通道不可用');
   repair.fixedRecovery.state = 'waiting';
@@ -60,6 +63,32 @@ test('a stopped diagnosis can coexist with fixed recovery and stale automation c
   s.problems = []; s.status = 'ok'; s.queue.failed = 0;
   const normal = view.recoveryPresentation(s, { available: true, stage: 'idle' }, false);
   assert.equal(normal.label, s.processing.label);
+});
+
+test('completed repair counters cannot revive waiting or hide actual current problems', () => {
+  const view=ui(),s=sample(),repair={available:true,stage:'recovered',recovery:{pending:1,eligible:1,cooling:1,manual:1},
+    fixedRecovery:{state:'unavailable'},degradation:{state:'persistent_model_failures'}};
+  assert.equal(view.recoveryPresentation(s,repair,false).label,'业务处理存在异常');
+  s.problems=[];s.status='ok';s.queue.failed=0;s.processing={code:'idle',label:'等待新材料',detail:'当前没有待分析材料'};
+  const normal=view.recoveryPresentation(s,repair,false);
+  assert.equal(normal.label,'等待新材料');assert.equal(normal.warn,false);
+  s.http_ok=false;assert.equal(view.recoveryPresentation(s,repair,false).label,'服务检查未通过');
+  s.http_ok=true;s.queue.paused=1;assert.equal(view.recoveryPresentation(s,repair,false).label,'需要人工核查');
+  assert.equal(view.recoveryPresentation(s,repair,true).label,'采样已过期，请检查监工');
+});
+
+test('admission waiting is a normal processing explanation while actual anomalies keep priority', () => {
+  const view=ui(),s=sample(),repair={available:true,stage:'idle'};
+  s.problems=[];s.status='ok';s.queue.failed=0;
+  s.processing={code:'waiting_admission',label:'等待模型准入',detail:'已有请求继续执行',resume_at:'2026-10-21T12:05:00.000Z'};
+  const waiting=view.recoveryPresentation(s,repair,false);
+  assert.equal(waiting.label,'等待模型准入');assert.equal(waiting.warn,false);assert.equal(waiting.resumeAt,s.processing.resume_at);
+  s.problems=['有失败材料尚未恢复，请检查处理队列'];s.status='attention';s.queue.failed=1;
+  assert.equal(view.recoveryPresentation(s,repair,false).label,'业务处理存在异常');
+  s.http_ok=false;assert.equal(view.recoveryPresentation(s,repair,false).label,'服务检查未通过');
+  s.http_ok=true;s.queue.paused=1;assert.equal(view.recoveryPresentation(s,repair,false).label,'需要人工核查');
+  s.problems=[];s.status='ok';s.queue.failed=0;s.queue.paused=0;s.processing={code:'idle',label:'等待新材料'};
+  assert.equal(view.recoveryPresentation(s,repair,false).label,'等待新材料');
 });
 
 test('persistent model failures explain continued fixed recovery while retaining the original cooldown detail', () => {

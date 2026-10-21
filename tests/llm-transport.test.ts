@@ -25,6 +25,7 @@ after(async () => {
   for (const [key, value] of Object.entries(previousEnv)) {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
+  await sql`DELETE FROM settings WHERE key='provider.admission:llm:transport-test-model'`;
   await closeDb();
 });
 
@@ -170,3 +171,64 @@ test("the budget valve refuses the request before the transport and receipt atte
     await p.close();
   }
 });
+
+test("an explicit unsent bridge deferral persists only fixed metadata and resumes the same receipt after expiry", async () => {
+  let hits = 0, deferred = true;
+  const server = http.createServer((req, res) => {
+    req.resume(); req.on("end", () => {
+      hits++;
+      if (deferred) {
+        res.writeHead(429, { "x-provider-outcome": "deferred", "retry-after": "60" });
+        res.end(JSON.stringify({ code: "provider_admission", error: "raw-provider-detail-must-not-be-stored" }));
+      } else res.end(response);
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  process.env.LLM_BASE_URL = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+  const subject = unique(), key = "provider.admission:llm:transport-test-model";
+  try {
+    await assert.rejects(ask(subject), BudgetExceededError);
+    const [receipt] = await sql`SELECT id,status,error,attempts FROM receipts WHERE subject=${subject}`;
+    assert.equal(receipt!.status, "failed");
+    assert.equal(receipt!.error, "upstream admission deferred");
+    const [state] = await sql`SELECT value FROM settings WHERE key=${key}`;
+    assert.deepEqual(Object.keys(state!.value), ["retryAt"]);
+    assert.ok(Date.parse(state!.value.retryAt) > Date.now());
+    await assert.rejects(ask(subject), BudgetExceededError);
+    const fresh = unique();
+    await assert.rejects(ask(fresh), BudgetExceededError);
+    assert.equal((await sql`SELECT id FROM receipts WHERE subject=${fresh}`).length, 0);
+    assert.equal(hits, 1);
+    await sql`UPDATE settings SET value='{"retryAt":"2000-01-01T00:00:00Z"}' WHERE key=${key}`;
+    deferred = false;
+    const result = await ask(subject);
+    assert.equal(result.receiptId, receipt!.id);
+    assert.deepEqual(result.data, { ok: true });
+    assert.equal(hits, 2);
+    assert.deepEqual((await sql`SELECT status FROM receipt_attempts WHERE receipt_id=${receipt!.id} ORDER BY attempt`).map(r => r.status), ["failed", "received"]);
+  } finally {
+    await sql`DELETE FROM settings WHERE key=${key}`;
+    server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+for (const variant of ["unknown", "invalid-delay", "invalid-code"] as const) {
+  test(`admission response ${variant} never grants a retry or shared cooldown`, async () => {
+    const server = http.createServer((req, res) => {
+      req.resume(); req.on("end", () => {
+        res.writeHead(429, { "x-provider-outcome": variant === "unknown" ? "unknown" : "deferred",
+          "retry-after": variant === "invalid-delay" ? "invalid" : "60" });
+        res.end(JSON.stringify({ code: variant === "invalid-code" ? "wrong" : "provider_admission" }));
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    process.env.LLM_BASE_URL = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    const subject = unique();
+    try {
+      await assert.rejects(ask(subject), /unknown|requires review/);
+      assert.equal((await sql`SELECT status FROM receipts WHERE subject=${subject}`)[0]!.status, "unknown");
+      assert.equal((await sql`SELECT key FROM settings WHERE key='provider.admission:llm:transport-test-model'`).length, 0);
+      await assert.rejects(ask(subject), ReceiptUnknownError);
+    } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+}

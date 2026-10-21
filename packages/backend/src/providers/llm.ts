@@ -216,6 +216,15 @@ export async function chatJson<S extends z.ZodType>(opts: ChatJsonOptions<S>): P
       }
       const text = await res.text().catch((error: unknown) => { throw withTransportCode(error); });
       if (res.headers.get("x-provider-outcome") === "unknown") throw new Error("Provider outcome unknown; do not retry automatically");
+      if (res.status === 429 && res.headers.get("x-provider-outcome") === "deferred") {
+        const delay = res.headers.get("retry-after") ?? "";
+        let code: unknown;
+        try { code = JSON.parse(text)?.code; } catch { /* Invalid metadata never grants a retry. */ }
+        if (code === "provider_admission" && /^\d{1,5}$/.test(delay) && Number(delay) > 0 && Number(delay) <= 86_400) {
+          throw new ProviderRejectedError("upstream admission deferred", 429, true, new Date(Date.now() + Number(delay) * 1000));
+        }
+        throw new Error("Invalid provider admission metadata; outcome requires review");
+      }
       if (!res.ok) {
         const retryable = res.status === 429 || res.status >= 500;
         throw new ProviderRejectedError(`HTTP ${res.status}: ${text.slice(0, 500)}`, res.status, retryable);

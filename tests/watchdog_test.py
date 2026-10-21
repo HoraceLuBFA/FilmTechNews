@@ -88,6 +88,90 @@ class WatchdogTests(unittest.TestCase):
         self.sample['usage']['failed_hour'] = 3
         self.assertEqual(watchdog.problems(self.sample), ['本小时模型调用累计失败达到三次或存在未知结果'])
 
+    def test_verified_later_success_clears_only_the_current_failure_summary(self):
+        self.sample['usage'].update(failed_hour=3, unresolved_failed_hour=0)
+        original = json.dumps(self.sample)
+        self.assertEqual(watchdog.problems(self.sample), [])
+        self.assertEqual(self.sample['usage']['failed_hour'], 3)
+        self.assertEqual(json.dumps(self.sample), original)
+        self.sample['usage']['unresolved_failed_hour'] = 4
+        self.assertTrue(any('累计失败' in p for p in watchdog.problems(self.sample)))
+        for missing in [None, '0', -1]:
+            self.sample['usage']['unresolved_failed_hour'] = missing
+            self.assertTrue(any('累计失败' in p for p in watchdog.problems(self.sample)), 'missing evidence fails conservatively')
+
+    def test_later_success_never_clears_current_unknown_failed_or_paused_materials(self):
+        self.sample['usage'].update(failed_hour=3, unresolved_failed_hour=0, unknown_hour=1)
+        self.assertTrue(any('未知结果' in p for p in watchdog.problems(self.sample)))
+        self.sample['usage']['unknown_hour'] = 0
+        self.sample['queue']['failed'] = 1
+        self.assertTrue(any('有失败材料' in p for p in watchdog.problems(self.sample)))
+        self.sample['queue']['failed'] = 0; self.sample['queue']['paused'] = 1
+        self.assertTrue(any('循环保护' in p for p in watchdog.problems(self.sample)))
+
+    def test_admission_deadline_is_whitelisted_and_expires_at_the_exact_boundary(self):
+        now = dt.datetime(2026, 10, 21, 12, 0, tzinfo=dt.timezone.utc)
+        data = {'model': 'gpt-test', 'observedAt': '2026-10-21T11:59:00.000Z',
+                'retryAt': '2026-10-21T12:05:00.123Z', 'token': 'must-not-publish'}
+        with tempfile.TemporaryDirectory() as directory, patch.object(watchdog, 'ROOT', Path(directory)):
+            path = Path(directory, '.data/codex-admission.json'); path.parent.mkdir()
+            path.write_text(json.dumps(data), encoding='utf-8')
+            expected = {key: data[key] for key in ['model', 'retryAt', 'observedAt']}
+            self.assertEqual(watchdog.admission_status(now), expected)
+            boundary = now + dt.timedelta(minutes=5, milliseconds=123)
+            self.assertEqual(watchdog.admission_status(boundary - dt.timedelta(microseconds=1)), expected)
+            self.assertIsNone(watchdog.admission_status(boundary))
+            self.assertIsNone(watchdog.admission_status(boundary + dt.timedelta(seconds=1)))
+
+    def test_missing_broken_or_invalid_admission_metadata_is_ignored(self):
+        now = dt.datetime(2026, 10, 21, 12, 0, tzinfo=dt.timezone.utc)
+        valid = {'model': 'gpt-test', 'observedAt': '2026-10-21T11:59:00.000Z', 'retryAt': '2026-10-21T12:05:00.000Z'}
+        with tempfile.TemporaryDirectory() as directory, patch.object(watchdog, 'ROOT', Path(directory)):
+            path = Path(directory, '.data/codex-admission.json'); path.parent.mkdir()
+            self.assertIsNone(watchdog.admission_status(now))
+            for data in [None, [], {}, dict(valid, retryAt='broken'), dict(valid, observedAt='broken'),
+                         dict(valid, retryAt=valid['observedAt']), dict(valid, observedAt='2026-10-21T12:02:00.000Z'),
+                         dict(valid, model='invalid\nmodel')]:
+                with self.subTest(data=data):
+                    path.write_text(json.dumps(data), encoding='utf-8')
+                    self.assertIsNone(watchdog.admission_status(now))
+            path.write_text('broken', encoding='utf-8')
+            self.assertIsNone(watchdog.admission_status(now))
+
+    def test_admission_wait_explains_active_work_without_becoming_an_alert(self):
+        self.sample['admission'] = {'model': 'gpt-test', 'retryAt': '2026-10-21T12:05:00.000Z',
+                                    'observedAt': '2026-10-21T11:59:00.000Z'}
+        self.sample['usage']['pending_calls'] = 1
+        original = json.dumps(self.sample)
+        status = watchdog.processing_status(self.sample)
+        self.assertEqual(status['code'], 'waiting_admission')
+        self.assertEqual(status['label'], '等待模型准入')
+        self.assertEqual(status['resume_at'], self.sample['admission']['retryAt'])
+        self.assertIn('已有请求继续执行', status['detail'])
+        self.assertEqual(watchdog.problems(self.sample), [])
+        self.assertEqual(json.dumps(self.sample), original)
+        self.sample['queue']['pending'] = 0; self.sample['usage']['pending_calls'] = 0
+        self.assertEqual(watchdog.processing_status(self.sample)['code'], 'idle')
+        self.sample['admission'] = None
+        self.assertEqual(watchdog.processing_status(self.sample)['code'], 'idle')
+
+    def test_admission_wait_does_not_hide_real_unknown_stale_failures_or_service_faults(self):
+        for change in ['unknown', 'stale', 'failed_calls', 'failed_article', 'paused', 'service', 'database', 'source']:
+            with self.subTest(change=change):
+                sample = json.loads(json.dumps(self.sample))
+                sample['admission'] = {'retryAt': '2026-10-21T12:05:00.000Z'}
+                sample['usage']['pending_calls'] = 1
+                if change == 'unknown': sample['usage']['unknown_hour'] = 1
+                elif change == 'stale': sample['usage']['stale_calls'] = 1
+                elif change == 'failed_calls': sample['usage']['failed_hour'] = 3
+                elif change == 'failed_article': sample['queue']['failed'] = 1
+                elif change == 'paused': sample['queue']['paused'] = 1
+                elif change == 'service': sample['services']['worker'] = False
+                elif change == 'database': sample['db_ok'] = False
+                elif change == 'source': sample['failing_sources'] = 1
+                self.assertTrue(watchdog.problems(sample))
+                self.assertNotEqual(watchdog.processing_status(sample)['code'], 'waiting_admission')
+
     def test_new_history_saves_only_live_matching_incidents_and_keeps_legacy_rows_unchanged(self):
         real_path = Path
         for stage in ['waiting_recovery', 'recovered']:

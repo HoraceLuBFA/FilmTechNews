@@ -177,7 +177,7 @@ export async function applyCode(config, incident, files, updateStage) {
   try {
     await updateStage('deploying','候选测试通过，备份并部署本次修改');
     for (const role of roles) if ((await inspect(`filmtechnews-${role}-1`)).Id!==production[role].Id) throw new Error('production container changed during candidate tests');
-    if (roles.length && tx.workerWasRunning) await run(['docker','stop','--time','390','filmtechnews-worker-1'],'drain-worker',405_000);
+    if (roles.length && tx.workerWasRunning) await run(['docker','stop','--time','450','filmtechnews-worker-1'],'drain-worker',465_000);
     tx.stage='deploying'; await atomicJson(transactionFile,tx);
     for (const f of tx.files) {
       if (sha256(await readFile(f.target))!==f.before) throw new Error('concurrent source change at commit');

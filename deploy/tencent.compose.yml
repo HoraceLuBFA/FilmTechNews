@@ -9,12 +9,13 @@ services:
       # Cold images are fetched by the worker through its existing loopback egress proxy.
       IMG_PROXY_WORKER_FETCH: "true"
       LLM_BASE_URL: http://172.17.0.1:3320/v1
+      LLM_TIMEOUT_MS: "390000"
       LLM_HOURLY_CALL_LIMIT: "40"
       LLM_REPORT_HOURLY_RESERVE: "2"
       LLM_MAX_CONCURRENT_CALLS: "4"
       LLM_REPORT_CONCURRENT_RESERVE: "1"
   worker:
-    stop_grace_period: 390s
+    stop_grace_period: 450s
     # The host's existing egress proxy only listens on loopback. This worker has
     # no HTTP listener; host networking avoids exposing or reconfiguring the proxy.
     network_mode: host
@@ -25,7 +26,7 @@ services:
       EGRESS_PROXY_URL: http://127.0.0.1:7890
       LLM_BASE_URL: http://172.17.0.1:3320/v1
       LLM_MODEL: gpt-5.6-sol
-      LLM_TIMEOUT_MS: "330000"
+      LLM_TIMEOUT_MS: "390000"
       LLM_HOURLY_CALL_LIMIT: "40"
       LLM_REPORT_HOURLY_RESERVE: "2"
       LLM_MAX_CONCURRENT_CALLS: "4"

@@ -120,6 +120,47 @@ test('public repair status whitelists recovery fields and does not publish diagn
   assert.equal(s.recovery.secret,undefined);assert.ok(!JSON.stringify(s).includes('raw model evidence'));
 });
 
+test('completed incidents do not publish stale recovery counters or scan errors as current waiting',()=>{
+  const event={id:'completed',stage:'recovered',startedAt:'2026-10-21T08:00:00Z',finishedAt:'2026-10-21T09:00:00Z',issues:['原异常']};
+  for(const active of [event,null]){
+    const state={active,history:active?[]:[event],outbox:[],recovery:{pending:1,eligible:1,cooling:1,manual:1},
+      receiptRecovery:{running:true,error:'old scan failure',attemptedAt:Date.parse(event.startedAt)}};
+    const original=JSON.stringify(state),summary=publicRepairSummary(state,Date.parse(event.finishedAt));
+    assert.equal(summary.stage,'recovered');assert.equal(summary.recovery,null);assert.equal(summary.degradation,null);
+    assert.deepEqual(summary.fixedRecovery,{state:'idle',checkedAt:null,nextCheckAt:null});
+    assert.deepEqual(summary.issues,['原异常']);assert.equal(summary.events.at(-1).stage,'recovered');
+    assert.equal(JSON.stringify(state),original,'historical recovery evidence is retained');
+  }
+});
+
+test('verified receipt recovery refreshes the display once after saving success without repeating notification or diagnosis',async()=>{
+  const h=receiptHarness();let refreshes=0;
+  h.io.refresh=async()=>{refreshes++;assert.equal(h.seen.states.at(-1).active.stage,'recovered');};
+  await confirmed(h);assert.equal(refreshes,0);
+  h.setStatus({eligible:1,cooling:0});await h.controller.tick();assert.equal(refreshes,0);
+  h.advance(60_000);await h.controller.tick();assert.equal(refreshes,1);
+  assert.equal(h.seen.plans,0);assert.equal(h.seen.smokes,1);assert.equal(h.seen.mails.length,1);
+  await h.controller.tick();await h.controller.tick();assert.equal(refreshes,1);assert.equal(h.seen.mails.length,1);
+});
+
+test('later independently observed recovery refreshes the archived event without making another repair attempt',async()=>{
+  const h=harness({modelFails:true});await confirmed(h);let refreshes=0;
+  h.io.refresh=async()=>{refreshes++;const saved=h.seen.states.at(-1);assert.equal(saved.active,null);assert.equal(saved.history.at(-1).stage,'recovered');};
+  h.setHealthy(true);await h.controller.tick();assert.equal(refreshes,0);
+  h.advance(60_000);await h.controller.tick();assert.equal(refreshes,1);
+  assert.equal(h.seen.plans,1);assert.equal(h.seen.mails.length,2);
+  await h.controller.tick();assert.equal(refreshes,1);assert.equal(h.seen.mails.length,2);
+});
+
+test('display refresh failure retains verified recovery and uses periodic sampling without a new diagnosis',async()=>{
+  const h=receiptHarness();let refreshes=0;h.io.refresh=async()=>{refreshes++;throw Error('sample service unavailable');};
+  await confirmed(h);h.setStatus({eligible:1,cooling:0});await h.controller.tick();h.advance(60_000);await h.controller.tick();
+  assert.equal(refreshes,1);assert.equal(h.controller.state.active.stage,'recovered');
+  assert.match(h.controller.state.active.checks.at(-1),/展示采样刷新失败/);
+  assert.equal(h.seen.plans,0);assert.equal(h.seen.mails.length,1);assert.match(h.seen.mails[0].subject,/已自动恢复/);
+  await h.controller.tick();assert.equal(refreshes,1);assert.equal(h.seen.plans,0);
+});
+
 test('persistent model degradation starts at 135 minutes and keeps released recent failures visible',()=>{
   const now=Date.parse('2026-10-21T08:00:00Z'),since=new Date(now-135*60_000).toISOString();
   const state={active:{stage:'waiting_recovery',waitingSince:since},history:[],outbox:[],

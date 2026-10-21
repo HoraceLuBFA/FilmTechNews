@@ -51,7 +51,16 @@ export class RepairController {
       if(!success)i.lastEscalationNoticeAt=this.io.now();
       this.queueNotice(i);
     }
-    await this.persist(); await this.notify();
+    await this.persist();
+    if(success)await this.refreshRecovered(i);
+    await this.notify();
+  }
+  async refreshRecovered(i) {
+    try { await this.io.refresh?.(); }
+    catch {
+      i.checks.push('恢复已通过独立验收，展示采样刷新失败，等待定时采样更新');
+      await this.persist();
+    }
   }
   async verify(before) {
     await this.stage('verifying','独立检查原异常、应出刊期和公开网站');
@@ -225,11 +234,12 @@ export class RepairController {
       return this.finish(ok,ok?'既有回执规则恢复队列后已通过独立验收':'回执恢复后未取得持续正常证据，保留人工接管');
     }
     if (i?.stage==='escalated') {
+      let recovered=null;
       if (!issues.length && await this.io.editions(i.expectedReports??{})) {
         i.clearSince??=this.io.now();
         if (this.io.now()-i.clearSince>=60_000) {
           if(i.recoveryRequeued)await this.io.smoke();
-          const recovered={...i,stage:'recovered',automatic:!!i.recoveryRequeued,escalatedAt:i.finishedAt,finishedAt:new Date(this.io.now()).toISOString(),clearedAt:new Date(this.io.now()).toISOString(),
+          recovered={...i,stage:'recovered',automatic:!!i.recoveryRequeued,escalatedAt:i.finishedAt,finishedAt:new Date(this.io.now()).toISOString(),clearedAt:new Date(this.io.now()).toISOString(),
             detail:'独立监工已观察到恢复',result:i.recoveryRequeued?'模型诊断未完成；既有回执规则恢复队列后已通过独立检查与公开网站验收':'先前自动尝试未完成；此后已观察到持续恢复，未归因于本自动任务',checks:[...i.checks,'两次相隔一分钟的独立检查正常，原应出刊期存在',...(i.recoveryRequeued?['公开网站检查通过']:[])]};
           this.state.history.push(recovered); this.state.active=null;
           if(this.config.notifySuccess)this.queueNotice(recovered);
@@ -241,7 +251,9 @@ export class RepairController {
         if(added.length)i.result='已有事件仍未恢复，出现新增监工异常；模型诊断已停止，固定回执恢复仍受限检查，请一并核查';
         this.queueNotice(i);
       }
-      await this.persist(); await this.notify(); return;
+      await this.persist();
+      if(recovered)await this.refreshRecovered(recovered);
+      await this.notify(); return;
     }
     if (!issues.length) { this.state.active=null; await this.persist(); return; }
     if(!issues.some(x=>i.issues.includes(x)))i.firstSeen=this.io.now();

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { config } from "@aihot/backend/config";
 import { closeDb, sql } from "@aihot/backend/db";
-import { BudgetExceededError, paidRequest, ProviderRejectedError, ReceiptBusyError } from "@aihot/backend/providers/receipts";
+import { BudgetExceededError, paidRequest, ProviderRejectedError, ReceiptBusyError, ReceiptUnknownError } from "@aihot/backend/providers/receipts";
+import { autoReleaseUnknownReceipts } from "@aihot/backend/admin/runs";
 
 const prefix = `test-pacing-${tag()}`;
 const savedConfig = { limit: config.llmHourlyCallLimit, reserve: config.llmReportHourlyReserve, concurrent: config.llmMaxConcurrentCalls, concurrentReserve: config.llmReportConcurrentReserve };
@@ -33,6 +34,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await sql`DELETE FROM receipts WHERE subject=${prefix}`;
+  await sql`DELETE FROM settings WHERE key LIKE ${`provider.admission:llm:${prefix}%`}`;
 });
 after(async () => {
   Object.assign(config, { llmHourlyCallLimit: savedConfig.limit, llmReportHourlyReserve: savedConfig.reserve,
@@ -132,4 +134,72 @@ test("a clear provider refusal preserves attempt accounting without spending a m
   await assert.rejects(paidRequest(request(), call), /day/);
   assert.equal(calls, 2);
   assert.equal((await sql`SELECT count(*)::int AS n FROM receipt_attempts a JOIN receipts r ON r.id=a.receipt_id WHERE r.subject=${prefix}`)[0]!.n, 3);
+});
+
+test("shared admission waits before claiming, while received reuse and unknown protection keep their priority", async () => {
+  const model = `${prefix}-admission`, req = (identity = tag()) => ({ ...request("prefilter_article", identity), model });
+  const received = req(), unknown = req(), deferred = req(), fresh = req();
+  await paidRequest(received, call);
+  await assert.rejects(paidRequest(unknown, async () => { throw new Error("sent result was lost"); }));
+  await assert.rejects(paidRequest(deferred, async () => {
+    throw new ProviderRejectedError("must not preserve provider details", 429, true, new Date(Date.now() + 60_000));
+  }), BudgetExceededError);
+  const [r] = await sql`SELECT status,error,attempts FROM receipts WHERE model=${model} AND status='failed'`;
+  assert.deepEqual(r, { status: "failed", error: "upstream admission deferred", attempts: 1 });
+  await assert.rejects(paidRequest(fresh, call), /upstream admission/);
+  await assert.rejects(paidRequest(deferred, call), BudgetExceededError);
+  assert.equal((await paidRequest(received, call)).reused, true);
+  await assert.rejects(paidRequest(unknown, call), ReceiptUnknownError);
+  assert.equal(calls, 1);
+  assert.equal((await sql`SELECT count(*)::int AS n FROM receipts WHERE model=${model}`)[0]!.n, 3);
+  assert.equal((await sql`SELECT count(*)::int AS n FROM receipt_attempts WHERE model=${model}`)[0]!.n, 3);
+  await sql`UPDATE settings SET value=${sql.json({ retryAt: new Date(Date.now() - 1).toISOString() })}
+    WHERE key=${`provider.admission:llm:${model}`}`;
+  await paidRequest(fresh, call);
+  assert.equal(calls, 2, "expiry allows normal work without resetting the unknown receipt");
+});
+
+test("a later-arriving shorter admission delay cannot overwrite the longer shared wait", async () => {
+  const model = `${prefix}-order`, ready = gate(), long = gate(), short = gate();
+  let entered = 0;
+  const run = (seconds: number, release: { promise: Promise<void> }) => paidRequest({ ...request(), model }, async () => {
+    if (++entered === 2) ready.open();
+    await release.promise;
+    throw new ProviderRejectedError("ignored", 429, true, new Date(Date.now() + seconds * 1000));
+  }).catch(error => error);
+  const first = run(90, long), second = run(10, short);
+  await ready.promise;
+  try {
+    long.open(); assert.ok(await first instanceof BudgetExceededError);
+    short.open(); const delayed = await second;
+    assert.ok(delayed instanceof BudgetExceededError);
+    assert.ok(delayed.retryAfterSeconds > 80);
+    const [state] = await sql`SELECT value FROM settings WHERE key=${`provider.admission:llm:${model}`}`;
+    assert.ok(Date.parse(state!.value.retryAt) > Date.now() + 80_000);
+  } finally { long.open(); short.open(); await Promise.all([first, second]); }
+});
+
+test("invalid admission dates do not block work and deferred refusals still consume the hard budget", async () => {
+  const model = `${prefix}-budget`, key = `provider.admission:llm:${model}`;
+  await sql`INSERT INTO settings(key,value) VALUES(${key},'{"retryAt":"invalid"}')`;
+  await sql`UPDATE budgets SET per_day=1 WHERE service='llm'`;
+  await assert.rejects(paidRequest({ ...request(), model }, async () => {
+    throw new ProviderRejectedError("ignored", 429, true, new Date(Date.now() + 60_000));
+  }), BudgetExceededError);
+  await sql`UPDATE settings SET value='{"retryAt":"2000-01-01T00:00:00Z"}' WHERE key=${key}`;
+  await assert.rejects(paidRequest({ ...request(), model }, call), /\(day\)/);
+  assert.equal(calls, 0);
+});
+
+test("an automatically released unknown retains its hourly work slot until the attempt ages out", async () => {
+  config.llmHourlyCallLimit = 1; config.llmReportHourlyReserve = 0;
+  const req = request();
+  await assert.rejects(paidRequest(req, async () => { throw new Error("sent result was lost"); }));
+  await sql`UPDATE receipts SET updated_at=now()-interval '31 minutes' WHERE subject=${prefix}`;
+  await autoReleaseUnknownReceipts();
+  await assert.rejects(paidRequest(req, call), /hourly pacing/);
+  await sql`UPDATE receipt_attempts SET started_at=now()-interval '61 minutes'
+    WHERE receipt_id IN (SELECT id FROM receipts WHERE subject=${prefix})`;
+  await paidRequest(req, call);
+  assert.equal(calls, 1);
 });
