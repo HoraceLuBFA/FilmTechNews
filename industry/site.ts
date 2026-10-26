@@ -43,6 +43,15 @@ export const SITE = {
   crawlerName: "FilmTechNewsBot",
 } as const;
 
+/** 自愿支持入口与文案；二维码由网页同站提供，不接入支付接口。 */
+export const SUPPORT = {
+  path: "/support",
+  label: "支持本站",
+  title: "支持影视技术日报",
+  description: "如果本站帮助你节省了查找和整理影视技术资讯的时间，欢迎自愿支持网站的运行与维护。金额随意，所有内容继续免费开放。",
+  reportNote: "如果这份报刊对你有帮助，欢迎支持本站持续维护。",
+} as const;
+
 /** 关于页的文案。数字（信源数、收录数、精选数、日报期数）来自站内实时统计，不用写在这里。 */
 export const ABOUT = {
   kicker: `关于 ${SITE.name}`,

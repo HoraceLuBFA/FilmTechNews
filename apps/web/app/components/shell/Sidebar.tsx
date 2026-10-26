@@ -1,8 +1,8 @@
-import { SITE } from "@aihot/industry/site";
+import { SITE, SUPPORT } from "@aihot/industry/site";
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { Wordmark } from "../Logo";
-import { IconArrowUpRight } from "../icons";
+import { IconArrowUpRight, IconHeart } from "../icons";
 import { useChangelogSeen } from "../../lib/local-state";
 import { SIDEBAR, tabIsActive, type NavItem } from "./nav";
 import { ThemeSwitch } from "./ThemeSwitch";
@@ -41,6 +41,7 @@ function SideLink({ item, dot }: { item: NavItem; dot: boolean }) {
 
 export function Sidebar({ changelogVersion }: { changelogVersion: string | null }) {
   const dot = useChangelogDot(changelogVersion);
+  const { pathname } = useLocation();
   return (
     <aside className="sticky top-0 hidden h-dvh w-[180px] shrink-0 flex-col border-r border-line bg-sidebar px-3 pb-3.5 pt-6 lg:flex">
       <Link to="/" className="mb-4 flex h-[50px] items-center px-1 text-ink" aria-label={`${SITE.name} 首页`}>
@@ -59,6 +60,9 @@ export function Sidebar({ changelogVersion }: { changelogVersion: string | null 
         ))}
       </nav>
       <div className="mt-2 shrink-0 space-y-2.5 px-1 pt-1">
+        <Link to={SUPPORT.path} aria-current={pathname === SUPPORT.path ? "page" : undefined} className="flex min-h-9 items-center gap-2 rounded-control px-2 text-[12.5px] text-ink-3 transition-colors hover:bg-bg-sunk hover:text-accent aria-[current=page]:text-accent">
+          <IconHeart size={15} /> {SUPPORT.label}
+        </Link>
         <ThemeSwitch className="mx-1" />
         <div className="px-2 text-ink-4">
           <a href={SITE.homepage.url} className="inline-flex min-h-8 items-center gap-1 text-[12px] transition-colors hover:text-ink-2">

@@ -5,7 +5,7 @@
 // Rules are hairlines in two weights: line-strong closes the masthead and underlines a page's heading
 // and the neighbours; line parts stories, columns and list rows. Nothing is set in solid ink. Stories
 // sit in rows of two whose rules run across the page, each story as tall as its neighbour.
-import { SITE, withSubject } from "@aihot/industry/site";
+import { SITE, SUPPORT, withSubject } from "@aihot/industry/site";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import type { ReportCitation, ReportDetail, ReportNavigationEntry } from "@aihot/contracts/site";
@@ -413,6 +413,12 @@ export function ReportPaper({ report, index }: { report: ReportDetail; index: Re
       {!daily && <History report={report} index={index} />}
       <footer className="py-10 text-center">
         <div className="text-[13px] font-semibold tracking-[0.6em] text-ink-4">（本期完）</div>
+        <p className="mt-4 text-[12.5px] leading-6 text-ink-3">
+          {SUPPORT.reportNote}{" "}
+          <Link to={SUPPORT.path} className="inline-flex min-h-11 items-center gap-1 whitespace-nowrap text-accent hover:underline">
+            {SUPPORT.label} <IconArrowRight size={12} />
+          </Link>
+        </p>
         <p className="mt-3 text-[12px] text-ink-4">
           {SITE.name} {KIND_LABEL[report.kind]}由编辑系统根据公开来源自动{daily ? "编辑" : "综合"}，每条均附原文 ·{" "}
           <Link to={daily ? "/daily/archive" : "#report-history"} className="font-medium text-ink-3 transition-colors hover:text-accent">

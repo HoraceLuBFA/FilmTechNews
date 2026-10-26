@@ -1,0 +1,8 @@
+/* Native radios keep phone switching usable before hydration and without JavaScript.
+   Browsers without :has simply show both codes, as on the desktop. */
+@media (width < 641px) {
+  .support-payment-group:has(#support-wechat:checked) .support-alipay,
+  .support-payment-group:has(#support-alipay:checked) .support-wechat {
+    display: none;
+  }
+}

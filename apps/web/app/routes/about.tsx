@@ -4,7 +4,7 @@ import type { SiteStats, SiteVisits } from "@aihot/contracts/site";
 import { SITE_VISITS_EVENT } from "../lib/site-visits";
 import { apiGet } from "../lib/api.server";
 import { shortSourceName } from "../lib/format";
-import { ABOUT, SITE, withSubject } from "@aihot/industry/site";
+import { ABOUT, SITE, SUPPORT, withSubject } from "@aihot/industry/site";
 import { organizationLd, pageMeta } from "../lib/seo";
 import { Kicker } from "../components/ui/Kicker";
 import { buttonClass } from "../components/ui/Controls";
@@ -278,6 +278,14 @@ export default function AboutPage() {
       </section>
 
       {ABOUT.maker && <Maker maker={ABOUT.maker} contact={contact} />}
+
+      <section aria-labelledby="support-title" className="mt-14 border-t border-line pt-6">
+        <h2 id="support-title" className="text-[17px] font-semibold text-ink">{SUPPORT.title}</h2>
+        <p className="mt-2 max-w-[52em] text-[14px] leading-[1.85] text-ink-3">{SUPPORT.description}</p>
+        <Link to={SUPPORT.path} className="mt-2 inline-flex min-h-11 items-center gap-1.5 text-[13.5px] font-medium text-accent hover:underline">
+          {SUPPORT.label} <IconArrowRight size={14} />
+        </Link>
+      </section>
 
       <p className="mt-16 well rounded-card px-5 py-4 text-[13px] leading-[1.85] text-ink-3">
         {ABOUT.copyright}
