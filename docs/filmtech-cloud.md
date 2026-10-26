@@ -885,3 +885,21 @@ Chrome 扩展能返回清单，但新标签和标签接管均发生外层 JavaSc
 截至 21:50:04，切换后自然流量已有八次 received、一次正常在途、零次新 unknown，失败与暂停材料为零。其中两次成功耗时约 242、246 秒，固定 progress 各记录一次 retry/reconnect，但本窗口没有 admission-wait 或 admission-cleared。已核实生产实际 CLI 主包与 Linux 平台包均为 0.163.0，wrapper 保留 RUST_LOG、NO_COLOR 与 stderr，实际子进程配置正确；现存 SQLite 在限定窗口没有可裁决 sampling_error 的记录。因此不能把这两条慢成功进一步定为 rate-limit、capacity 或 transport，也不能声称已在本轮自然流量观察到明确准入的完整触发。准入识别和后续任务恢复的证据来自隔离测试与真实 CLI 的本地受控响应；生产自然恢复与持续正常则由上述实际记录证明。只有明确识别的信号才启用准入等待，耗时与一般 retry marker 不单独作为依据。
 
 本轮 Chrome 创建标签、导航和原生入口发生连接超时，恢复服务未报告待恢复的原生超时，没有重启辅助进程；不将 HTTP 或页面逻辑测试冒充 Chrome 视觉、移动触摸验收。本机临时 API、web 与独立测试 PostgreSQL 已停止，自己的临时数据库目录已移除；云端候选隔离容器及网络清理完成，发布镜像、备份、证明和两轮事务记录保留在 .data/admission-scheduling-20261021/，本机对应 .data/verification/admission-scheduling-20261021/。第二轮实际运行状态和恢复入口在 second-release/deployment.json；首轮 deployment.json、独立 API 环境恢复及失败日志保留。未修改用户已有 AGENTS.md 与 docs/filmtech-local.md，未推送远端或声称远端 CI 通过。
+
+## 2026-10-22 eMudhra CA 信任策略与部署配置
+
+腾讯云宿主机与应用的默认证书库仍包含本次 eMudhra 事件的危险信任路径。按本次限定范围，使用宿主机 `/usr/local/sbin/ca-policy.py` 基于已公开的涉事 SPKI 过滤公共根集合，策略文件置于 `/etc/ca-policy/`。`deploy/tencent.compose.yml` 的 API、worker 和 web 只增加该目录的只读挂载，以及 `--use-openssl-ca`、CA 文件和空 CA 目录配置；镜像、业务环境、预算、代理、数据卷和数据库继续沿用。本地与云端配置已经同步，未来使用该部署文件重建时须保留宿主机 CA 目录。
+
+正式切换前排空 worker，确认付费 pending=0、bridge active=0，再更新三个角色并恢复原修复定时器。14 个受影响容器的原镜像和非 TLS 配置核对一致；九个 Node 容器的合法 HTTPS 请求验证成功，六条涉事 AAA 交叉签名 TLS 链被拒绝。公开 smoke、类型检查、341 项后端测试、34 项网页测试及网页构建通过，主监工与独立 guard 均为 ok。测试使用临时 Node 24 与独立空测试库，测试数据库已停止；没有调整本机现有 Node 安装。
+
+此次同时复验原证书自动化：acme-safe 的未到期 cron 正常跳过续签，原 Synology deploy hook 成功重新部署既有 Let's Encrypt 证书，腾讯云与 DSM / Web Station 的证书链和主机名核验通过。备份与恢复入口为服务器 `/root/ca-remediation-20261022/`，包括 `tencent.compose.before.yml`、`filmtech-before.json`、`baseline.json` 与 `acceptance.json`。回退先核对后续配置与容器变化，按现有 Compose 层只恢复本次对应配置，保留数据库、队列、回执和历史报刊；撤销 CA 过滤会恢复本次信任风险。更完整的证书自动化及跨主机交接记录保存在用户提供的两份 Obsidian 原记录中。
+
+宿主机 Node 的 CA 入口为包装脚本，Codex 的代理入口和更新同步入口已相应改为通过 Node 的 `process.execPath` 确定实际 npm 安装前缀，执行仍经过 CA 入口，保留原 CLI 版本、代理和更新同步流程。该兼容调整修正了本轮引入的两次启动前 `exit 127` 失败；两个任务已复用原有回执释放事务精确人工恢复，保留原始失败和 `billed=null`，随后均收到真实模型响应且回执进入 `completed`。最终直接采样的主监工与独立 guard 均为 `ok`，未知结果与失败材料为零，原两条历史失败继续保留。完整 CA 审计增加不调用模型的 `codex --version` 检查，续期专用的 host-audit 保持独立，不因 CLI 安装状态阻断 ACME。启动器原件及恢复核验位于同一备份目录的 `launcher-before/`、`launcher-changes.json` 和 `launcher-recovery-verification.json`。
+
+## 2026-10-22 Node.js 24.22.1 安全运行时更新
+
+针对 [Node.js 十月安全公告](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases)，API、worker、web 的实际 Node 从 24.21.0 更新至 24.22.1。在原运行镜像上仅替换已核对发布 SHA-256 的 Node 二进制，应用代码、依赖及原生模块保持；本地与云端 Dockerfile 的基础镜像同步固定为 `node:24.22.1-trixie-slim`，该官方标签及 Linux amd64 已核实存在。当前 Compose 链在原各层后追加 `.data/node-security-20261022/deploy.compose.json`，运行标签已记录该层；回退层位于同目录。
+
+候选在内部隔离网络和全新 `node_security_test` 数据库完成迁移、仅主题种子、类型检查、网页构建、27 项本轮云端网页测试、341 项后台测试及 67 项候选 HTTP 检查。所有模型与发布开关关闭，未接入生产凭据，临时容器和测试网络已清除。生产切换前按既有机制排空 worker，确认付费 pending 与 bridge active 均为零，再把宿主机桥接刷新到 Node22.23.4，并更新三个角色。生产 67 项 HTTP 检查通过，冻结报刊哈希与完整业务环境核对一致，切换前五条历史 unknown 未新增；未重发历史未知结果。主监工及独立 guard 均为 ok。
+
+原 `/etc/ca-policy` 只读挂载、Node CA 模式及环境保持，三个角色的过滤 CA 副本按新 Node 的根集合刷新；腾讯云 14 容器 CA 审计与实际合法 HTTPS 验证通过。新 Node 与原 SQLite、Sharp、Resvg 等相关原生模块的兼容检查通过。宿主 npm、Codex 版本保持，未调用额外模型进行验收，未改变预算、模型、数据库或报刊内容，也未更新 Mac 的默认 Node。详细事务和回退证据为 `/root/node-security-20261022/filmtech-deployment.json`、`filmtech-validation/result.json` 与 `acceptance.json`；原有用户未提交文件继续保留，未提交 Git 或推送远端。

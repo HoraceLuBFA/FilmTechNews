@@ -5,7 +5,14 @@ services:
     ports:
       - "127.0.0.1:55441:5432"
   api:
+    volumes:
+      - /etc/ca-policy:/etc/ca-policy:ro
     environment:
+      NODE_OPTIONS: --use-openssl-ca
+      SSL_CERT_FILE: /etc/ca-policy/containers/filmtechnews-api-1/ca.pem
+      SSL_CERT_DIR: /etc/ca-policy/empty
+      CURL_CA_BUNDLE: /etc/ca-policy/containers/filmtechnews-api-1/ca.pem
+      REQUESTS_CA_BUNDLE: /etc/ca-policy/containers/filmtechnews-api-1/ca.pem
       # Cold images are fetched by the worker through its existing loopback egress proxy.
       IMG_PROXY_WORKER_FETCH: "true"
       LLM_BASE_URL: http://172.17.0.1:3320/v1
@@ -15,11 +22,18 @@ services:
       LLM_MAX_CONCURRENT_CALLS: "4"
       LLM_REPORT_CONCURRENT_RESERVE: "1"
   worker:
+    volumes:
+      - /etc/ca-policy:/etc/ca-policy:ro
     stop_grace_period: 450s
     # The host's existing egress proxy only listens on loopback. This worker has
     # no HTTP listener; host networking avoids exposing or reconfiguring the proxy.
     network_mode: host
     environment:
+      NODE_OPTIONS: --use-openssl-ca
+      SSL_CERT_FILE: /etc/ca-policy/containers/filmtechnews-worker-1/ca.pem
+      SSL_CERT_DIR: /etc/ca-policy/empty
+      CURL_CA_BUNDLE: /etc/ca-policy/containers/filmtechnews-worker-1/ca.pem
+      REQUESTS_CA_BUNDLE: /etc/ca-policy/containers/filmtechnews-worker-1/ca.pem
       DATABASE_URL: postgres://aihot:${POSTGRES_PASSWORD:-aihot}@127.0.0.1:55441/aihot
       API_BASE_URL: http://127.0.0.1:3310
       LOCAL_ROUTER_URL: http://127.0.0.1:3310
@@ -37,3 +51,12 @@ services:
       ANALYZE_CONCURRENCY: "1"
     cpus: 0.75
     mem_limit: 768m
+  web:
+    volumes:
+      - /etc/ca-policy:/etc/ca-policy:ro
+    environment:
+      NODE_OPTIONS: --use-openssl-ca
+      SSL_CERT_FILE: /etc/ca-policy/containers/filmtechnews-web-1/ca.pem
+      SSL_CERT_DIR: /etc/ca-policy/empty
+      CURL_CA_BUNDLE: /etc/ca-policy/containers/filmtechnews-web-1/ca.pem
+      REQUESTS_CA_BUNDLE: /etc/ca-policy/containers/filmtechnews-web-1/ca.pem
