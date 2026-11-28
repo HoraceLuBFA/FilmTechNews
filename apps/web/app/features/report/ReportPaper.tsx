@@ -424,6 +424,7 @@ export function ReportPaper({ report, index }: { report: ReportDetail; index: Re
           <Link to={daily ? "/daily/archive" : "#report-history"} className="font-medium text-ink-3 transition-colors hover:text-accent">
             {daily ? "日报合订本" : `往期${KIND_LABEL[report.kind]}`}
           </Link>
+          {!daily && <> · <a href={`/feed/${report.kind}.xml`} className="font-medium text-accent hover:underline">订阅{KIND_LABEL[report.kind]} RSS</a></>}
         </p>
       </footer>
     </article>

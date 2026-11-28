@@ -8,6 +8,8 @@ import { sql } from "../db.ts";
 import { escapeXml } from "../lib/text.ts";
 import { proxyBodyImages } from "../media/imgproxy.ts";
 import { reportHeadline, reportIndex } from "./reports.ts";
+import { PERIOD_REPORTS, type PeriodKind } from "@aihot/contracts/periods";
+import { readPeriods } from "./periods.ts";
 import { textToHtml } from "../content/sanitize.ts";
 import { categoryCondition, listedCondition, selectedCondition, xView, type ItemRow } from "./items.ts";
 import { dailyUrl, itemUrl, siteUrl } from "./links.ts";
@@ -175,4 +177,30 @@ export async function dailyFeed(): Promise<string> {
 
 export function isFeedCategory(v: string): v is PublicApiCategoryKey {
   return (PUBLIC_API_CATEGORY_KEYS as readonly string[]).includes(v);
+}
+
+export async function periodFeed(kind: PeriodKind): Promise<string> {
+  const { label } = PERIOD_REPORTS[kind];
+  const reports = await readPeriods(kind, 12);
+  const items = reports.map((r) => {
+    const parts = r.overview ? [`<p>${escapeXml(r.overview)}</p>`] : [];
+    for (const s of r.sections) {
+      parts.push(`<h3>${escapeXml(s.label)}</h3>`, "<ul>");
+      for (const i of s.items) {
+        const title = escapeXml(i.title);
+        parts.push(`<li>${i.links.aihot ? `<a href="${escapeXml(i.links.aihot)}">${title}</a>` : title}</li>`);
+      }
+      parts.push("</ul>");
+    }
+    parts.push(`<p><a href="${escapeXml(r.links.aihot)}">阅读本期${label}</a></p>`);
+    return `    <item>
+      <title>${escapeXml(r.title)}</title>
+      <link>${escapeXml(r.links.aihot)}</link>
+      <guid isPermaLink="true">${escapeXml(r.links.aihot)}</guid>
+      <pubDate>${rfc822(new Date(r.generatedAt))}</pubDate>
+      <description>${cdata(parts.join("\n"))}</description>
+    </item>`;
+  });
+  return channel({ title: `${SITE.name} · ${label}`, description: `最近 12 期${label}的综述与分栏目录。`,
+    homePath: `/${kind}`, selfPath: `/feed/${kind}.xml`, ttl: 60 }, items);
 }

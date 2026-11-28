@@ -3,12 +3,13 @@
 //   node scripts/smoke.ts [--base http://localhost:3000]
 import { SITE } from "@aihot/industry/site";
 import { FEATURES } from "@aihot/industry/features";
+import { MCP_TOOL_NAMES } from "@aihot/contracts/mcp";
 import { SOURCE_DIRECTORY } from "@aihot/industry/source-directory";
 
 const at = process.argv.indexOf("--base");
 const base = (at > 0 ? process.argv[at + 1] : process.env.SITE_URL) ?? "http://localhost:3000";
 
-const PAGES = ["/", "/all", "/hot", "/daily", "/daily/archive", "/topics", "/source-directory", "/starred", "/agent", "/about", "/support", "/changelog", "/feedback", "/terms", "/privacy", "/more", "/admin/login"];
+const PAGES = ["/", "/all", "/hot", "/daily", "/weekly", "/monthly", "/daily/archive", "/topics", "/source-directory", "/starred", "/agent", "/about", "/support", "/changelog", "/feedback", "/terms", "/privacy", "/more", "/admin/login"];
 const MACHINE: Array<[path: string, type: RegExp]> = [
   ["/api/health", /json/],
   ["/api/v1/items", /json/],
@@ -16,6 +17,11 @@ const MACHINE: Array<[path: string, type: RegExp]> = [
   ["/api/v1/selected/snapshot", /json/],
   ["/feed.xml", /xml/],
   ["/feed/all.xml", /xml/],
+  ["/feed/weekly.xml", /xml/],
+  ["/feed/monthly.xml", /xml/],
+  ["/api/v1/weeklies", /json/],
+  ["/api/v1/monthlies", /json/],
+  ["/api/v1/agent", /text\/markdown/],
   ["/llms.txt", /text\/plain/],
   ["/robots.txt", /text\/plain/],
   ["/sitemap.xml", /xml/],
@@ -69,7 +75,8 @@ for (const method of ["notifications/initialized", "tools/list", "ping"]) {
   await check("/api/mcp", (res, body) => {
     if (method === "notifications/initialized") return res.status === 202 && !body ? null : `notification status ${res.status}`;
     if (res.status !== 200) return `${method} status ${res.status}`;
-    return method === "tools/list" && !body.includes(`${SITE.mcpPrefix}_get_latest`) ? "missing MCP tools" : body.includes('"result"') ? null : "missing MCP result";
+    if (method === "tools/list" && !Object.values(MCP_TOOL_NAMES).every((name) => body.includes(`"${name}"`))) return "missing MCP tools";
+    return body.includes('"result"') ? null : "missing MCP result";
   }, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" },

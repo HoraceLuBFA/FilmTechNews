@@ -55,7 +55,7 @@ test("legacy MCP completes initialization and successive requests behind Connect
       await client.connect(transport);
       assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), Object.values(MCP_TOOL_NAMES).sort());
       await client.ping();
-      assert.equal((await client.listTools()).tools.length, 5);
+      assert.equal((await client.listTools()).tools.length, Object.keys(MCP_TOOL_NAMES).length);
     } finally { await client.close(); }
   }
 });

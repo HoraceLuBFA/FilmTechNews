@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "{{siteName}} Public API",
-    "version": "2.0.0",
-    "description": "Anonymous, read-only API for clients and Agents. No API key is required.\n\nPicking an endpoint: show recent or today's items -> /api/v1/items. Show what is trending right now -> /api/v1/hot-topics. Show the daily digest -> /api/v1/dailies/latest. Keep a complete local copy of the selected set -> /api/v1/selected/snapshot once, then /api/v1/selected/changes forever.\n\nHow often to poll: use each response's Cache-Control s-maxage as the minimum interval, and always send If-None-Match: an unchanged resource answers 304 with an empty body. On 429 or 503, honour Retry-After. There is no push channel (no SSE, webhooks or streaming): poll on an interval.\n\nTitles and summaries are generated from third-party sources; the original is always linked in links.original.",
+    "version": "2.1.0",
+    "description": "Anonymous, read-only API for clients and Agents. No API key is required.\n\nPicking an endpoint: show recent or today's items -> /api/v1/items. Show what is trending right now -> /api/v1/hot-topics. Show the daily digest -> /api/v1/dailies/latest. Keep a complete local copy of the selected set -> /api/v1/selected/snapshot once, then /api/v1/selected/changes forever.\n\nHow often to poll: use each response's Cache-Control s-maxage as the minimum interval, and always send If-None-Match: an unchanged resource answers 304 with an empty body. On 429 or 503, honour Retry-After. There is no push channel (no SSE, webhooks or streaming): poll on an interval.\n\nTitles and summaries are generated from third-party sources; the original is always linked in links.original. Read weekly and monthly issues from /api/v1/weeklies and /api/v1/monthlies; the Markdown guide is /api/v1/agent.",
     "termsOfService": "{{siteUrl}}/terms"
   },
   "servers": [
@@ -1841,6 +1841,705 @@
           }
         }
       }
+    },
+    "/api/v1/agent": {
+      "get": {
+        "operationId": "getReportAgentGuide",
+        "summary": "Markdown guide to public period reports",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "404": {
+            "$ref": "#/components/responses/PeriodHTTP404"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/weeklies": {
+      "get": {
+        "operationId": "listWeeklyReports",
+        "summary": "List published weekly reports, latest issue first",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60,
+              "default": 12
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeriodsResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/weeklies/latest": {
+      "get": {
+        "operationId": "latestWeeklyReport",
+        "summary": "Latest published weekly report",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeriodResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "404": {
+            "$ref": "#/components/responses/PeriodHTTP404"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/weeklies/{week}": {
+      "get": {
+        "operationId": "getWeeklyReport",
+        "summary": "Read a published weekly issue by key",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "in": "path",
+            "name": "week",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-W\\d{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeriodResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "404": {
+            "$ref": "#/components/responses/PeriodHTTP404"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/agent/weekly": {
+      "get": {
+        "operationId": "latestWeeklyMarkdown",
+        "summary": "Latest weekly issue as Markdown",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "404": {
+            "$ref": "#/components/responses/PeriodHTTP404"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/agent/weekly/{week}": {
+      "get": {
+        "operationId": "getWeeklyMarkdown",
+        "summary": "Read a weekly issue as Markdown",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "in": "path",
+            "name": "week",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-W\\d{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "404": {
+            "$ref": "#/components/responses/PeriodHTTP404"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/monthlies": {
+      "get": {
+        "operationId": "listMonthlyReports",
+        "summary": "List published monthly reports, latest issue first",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60,
+              "default": 12
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeriodsResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/monthlies/latest": {
+      "get": {
+        "operationId": "latestMonthlyReport",
+        "summary": "Latest published monthly report",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeriodResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "404": {
+            "$ref": "#/components/responses/PeriodHTTP404"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/monthlies/{month}": {
+      "get": {
+        "operationId": "getMonthlyReport",
+        "summary": "Read a published monthly issue by key",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "in": "path",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeriodResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "404": {
+            "$ref": "#/components/responses/PeriodHTTP404"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/agent/monthly": {
+      "get": {
+        "operationId": "latestMonthlyMarkdown",
+        "summary": "Latest monthly issue as Markdown",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "404": {
+            "$ref": "#/components/responses/PeriodHTTP404"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
+    },
+    "/api/v1/agent/monthly/{month}": {
+      "get": {
+        "operationId": "getMonthlyMarkdown",
+        "summary": "Read a monthly issue as Markdown",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActorUserAgent"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "in": "path",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published report data. Revalidate to receive revisions.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/PeriodHTTP304"
+          },
+          "400": {
+            "$ref": "#/components/responses/PeriodHTTP400"
+          },
+          "403": {
+            "$ref": "#/components/responses/PeriodHTTP403"
+          },
+          "404": {
+            "$ref": "#/components/responses/PeriodHTTP404"
+          },
+          "405": {
+            "$ref": "#/components/responses/PeriodHTTP405"
+          },
+          "429": {
+            "$ref": "#/components/responses/PeriodHTTP429"
+          },
+          "503": {
+            "$ref": "#/components/responses/PeriodHTTP503"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3562,6 +4261,360 @@
             }
           }
         ]
+      },
+      "PeriodMetadata": {
+        "type": "object",
+        "required": [
+          "kind",
+          "key",
+          "title",
+          "periodStart",
+          "periodEnd",
+          "windowStart",
+          "windowEnd",
+          "generatedAt",
+          "revision",
+          "overview",
+          "links",
+          "attribution"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "weekly",
+              "monthly"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "periodStart": {
+            "type": "string",
+            "format": "date"
+          },
+          "periodEnd": {
+            "type": "string",
+            "format": "date"
+          },
+          "windowStart": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "windowEnd": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "object",
+            "required": [
+              "aihot"
+            ],
+            "properties": {
+              "aihot": {
+                "type": "string",
+                "format": "uri"
+              }
+            }
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          }
+        }
+      },
+      "PeriodSection": {
+        "type": "object",
+        "required": [
+          "label",
+          "summary",
+          "items"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "title",
+                "summary",
+                "source",
+                "links"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "object",
+                  "required": [
+                    "name"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "links": {
+                  "type": "object",
+                  "required": [
+                    "aihot",
+                    "original"
+                  ],
+                  "properties": {
+                    "aihot": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uri"
+                    },
+                    "original": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "PeriodResponse": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "report"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "report": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PeriodMetadata"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "sections"
+                ],
+                "properties": {
+                  "sections": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PeriodSection"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "PeriodsResponse": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "count",
+          "items"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "count": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/PeriodMetadata"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "itemCount"
+                  ],
+                  "properties": {
+                    "itemCount": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "PeriodHTTP304": {
+        "description": "Not Modified",
+        "headers": {
+          "ETag": {
+            "schema": {
+              "type": "string"
+            }
+          },
+          "Cache-Control": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "PeriodHTTP400": {
+        "description": "Machine-readable problem response.",
+        "headers": {
+          "X-Request-Id": {
+            "description": "Support correlation identifier for this failed request.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PeriodHTTP403": {
+        "description": "Machine-readable problem response.",
+        "headers": {
+          "X-Request-Id": {
+            "description": "Support correlation identifier for this failed request.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PeriodHTTP404": {
+        "description": "Machine-readable problem response.",
+        "headers": {
+          "X-Request-Id": {
+            "description": "Support correlation identifier for this failed request.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PeriodHTTP405": {
+        "description": "Machine-readable problem response.",
+        "headers": {
+          "X-Request-Id": {
+            "description": "Support correlation identifier for this failed request.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PeriodHTTP429": {
+        "description": "Machine-readable problem response.",
+        "headers": {
+          "X-Request-Id": {
+            "description": "Support correlation identifier for this failed request.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "Retry-After": {
+            "description": "Minimum number of seconds to wait before retrying.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PeriodHTTP503": {
+        "description": "Machine-readable problem response.",
+        "headers": {
+          "X-Request-Id": {
+            "description": "Support correlation identifier for this failed request.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "Retry-After": {
+            "description": "Minimum number of seconds to wait before retrying.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
       }
     }
   }

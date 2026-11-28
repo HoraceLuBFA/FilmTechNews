@@ -22,6 +22,8 @@ FilmTechNews 汇集影视制作、影像技术及媒体工程领域的公开资�
 | [信息来源](https://filmtech.lumenghe.com/source-directory) | 查看各来源的特色、主站链接和已收录文章。 |
 | [收藏](https://filmtech.lumenghe.com/starred) | 保存感兴趣的文章，便于后续查阅。 |
 
+中文和英文缩写可连写检索，例如“ACES色彩”和“HDR监看”。“H.265编码”和“4K监看”也支持这种写法。
+
 搜索框支持关键词与标签两种用法：输入 `#` 显示按全站已公开文章收录数排序的最多五个常用标签，继续输入可缩小候选范围，选择或直接提交 `#标签` 即按标签筛选。点击文章卡片上的标签也会进入同一筛选页，并在搜索框显示当前标签。标签结果可切换精选与全部摘要；主题保留按多个标签汇集内容或按机构主体归类的范围，可从主题页进入具体标签，也可从标签结果进入相关主题。
 
 文章提供分段的中文摘要与原文链接，摘要尽量覆盖核心事实、技术方法、参数、结果和适用限制，长度随原文信息量调整。列表使用简短预览，详情页提供完整摘要；原文有合适配图时，在摘要开头展示一张并标注来源，没有则保留纯文字。网站不公开抓取全文。
@@ -35,6 +37,8 @@ FilmTechNews 汇集影视制作、影像技术及媒体工程领域的公开资�
 ## 订阅与接入
 
 除网页阅读外，也可通过 [精选 RSS](https://filmtech.lumenghe.com/feed.xml) 与 [全部动态 RSS](https://filmtech.lumenghe.com/feed/all.xml) 订阅内容。项目提供公开 API 与 MCP 接口，相关说明见 [API 文档](https://filmtech.lumenghe.com/openapi-v1.json)和[智能体接入页面](https://filmtech.lumenghe.com/agent)。
+
+[周报 RSS](https://filmtech.lumenghe.com/feed/weekly.xml) 和[月报 RSS](https://filmtech.lumenghe.com/feed/monthly.xml) 各保留最近 12 期。公开 API 提供刊期索引、最新一期及指定周或月的已出版报告。MCP 工具 `filmtechnews_get_weekly` 和 `filmtechnews_get_monthly` 使用相同的报告与修订。纯文本客户端可从[报刊 Markdown 指南](https://filmtech.lumenghe.com/api/v1/agent)进入。
 
 ## 开发与定制
 

@@ -999,3 +999,11 @@ journalctl -u filmtech-egress-check.service -u filmtech-macmini-egress.service -
 正式控制器 09:57:18 运行成功，监工的模型诊断状态为“待命”，当前告警及活动事件均为零。09:58:19 定时器自然触发的下一轮检查再次通过。以生产策略在内存中复核，未来连续三次诊断失败仍会熔断，每日诊断事件上限仍为三次。项目类型检查、342 项后端及桥接测试、前端构建、34 项前端测试通过，维修控制器专项 37 项通过。源站与公网各通过 68 项 HTTP 检查。
 
 本机证据位于 `.data/verification/diagnosis-rearm-20261128/`。腾讯云 `/opt/filmtechnews/.data/diagnosis-rearm-20261128/` 内的 `exercise-result.json`、`route-witness.json`、`release.json` 与 `accept-*.json` 分别记录诊断方案、真实网络连接、生产变更与定时器验收。`before/manifest.json` 保存变更前的文件指纹和恢复副本。如需回退，先取得控制器现有运行锁并核对后续变更，按文件恢复相应版本和 systemd 配置。对于已继续追加的生产历史，仅按该事件 ID 核对并回退分类字段，以保留后续事件和回执。
+
+## 2026-11-28 混合检索与周月报公开接口
+
+“全部动态”的两种检索方式、公开资讯 API 与 MCP 搜索共用分词逻辑。“ACES色彩”“HDR监看”可直接连写，“H.265”“HDR10+”“4K”保留完整格式。检索验收应逐项对照连写与分写时的文章 ID 和顺序。
+
+周报和月报的 RSS 各提供最近 12 期。公开 API 的 `/api/v1/weeklies`、`/api/v1/monthlies` 提供刊期索引，追加 `/latest` 或具体刊期可读取整期。Markdown 指南在 `/api/v1/agent`，MCP 工具为 `filmtechnews_get_weekly` 和 `filmtechnews_get_monthly`。各入口读取已出版报告的修订，返回综述、分栏、条目和出处。验收使用同一刊期交叉核对网页、JSON、RSS、Markdown 和 MCP，并验证撤稿过滤、条件请求及无效刊期。
+
+本次发布涉及 API 和 Web 容器。腾讯云的 Git 工作树位于 `/opt/filmtechnews`，发布与回退清单位于其下的 `.data/period-subscriptions-20261128/`。其中 `release.json` 记录部署提交、镜像和运行配置指纹，`accept-origin.json` 记录源站实测的匹配数和刊期，`source-before/` 和 `rollback.compose.json` 保存切换前的文件及镜像引用。MBP 的对应验收结果位于 `.data/verification/period-subscriptions-20261128/`。

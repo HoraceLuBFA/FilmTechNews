@@ -20,6 +20,7 @@ import { publishArticle, republishSource } from "@aihot/backend/publication/publ
 import { computeHotRanking } from "@aihot/backend/events/hot";
 import { latestHotRanking } from "@aihot/backend/events/hot-read";
 import { effectiveWatermark } from "@aihot/backend/publication/v1";
+import { searchTerms } from "@aihot/backend/publication/pool";
 import { buildApp } from "../apps/api/src/app.ts";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile, rm } from "node:fs/promises";
@@ -90,6 +91,53 @@ async function storyFor(id: string, role: "report" | "mention" = "report"): Prom
 }
 
 const released = () => ({ releasedAt: new Date(Date.now() - 60_000) });
+
+test("mixed technical terms keep model numbers, punctuation and escaped search literals", () => {
+  for (const [joined, spaced] of [
+    ["ACES色彩", "ACES 色彩"], ["监看HDR", "监看 HDR"], ["色彩ACES2.0工作流", "色彩 ACES2.0 工作流"],
+    ["摄影4K监看", "摄影 4K 监看"], ["H.265编码", "H.265 编码"], ["参考HDR10+监看", "参考 HDR10+ 监看"],
+  ] as const) assert.deepEqual(searchTerms(joined), searchTerms(spaced));
+  assert.deepEqual(searchTerms("第2代 100% log_c"), ["第2代", "100\\%", "log\\_c"]);
+});
+
+test("period APIs, Markdown and RSS follow the published edition, revisions and withdrawals", async () => {
+  const id = await article();
+  await publishArticle(id, released());
+  for (const [kind, collection, key, invalid] of [
+    ["weekly", "weeklies", "2099-W50", "2025-W53"], ["monthly", "monthlies", "2099-12", "2099-13"],
+  ] as const) {
+    const title = `Cited & ${T}`;
+    const content = { title, overview: `OVERVIEW-${T}`, themes: [{ heading: title, summary: title, storyRefs: [{ itemId: id, title, summary: title }] }] };
+    await sql`INSERT INTO reports (kind,key,window_start,window_end,content,generated_at,origin)
+      VALUES (${kind},${key},'2099-12-01','2099-12-08',${sql.json(content)},now(),'model')`;
+    const index = `/api/v1/${collection}`, detail = `${index}/${key}`, md = `/api/v1/agent/${kind}`;
+    try {
+      assert.equal(JSON.parse((await get(index + "?limit=1")).body).items[0].key, key);
+      const res = await get(detail);
+      assert.equal(JSON.parse(res.body).report.sections[0].items[0].title, title);
+      assert.equal((await get(index + "/latest")).body, res.body);
+      assert.equal((await get(detail, { "if-none-match": res.etag! })).status, 304);
+      assert.equal((await get(md)).body, (await get(md + "/" + key)).body);
+      assert.ok((await get(md)).body.includes(title));
+      const rss = `/feed/${kind}.xml`;
+      assert.ok((await get(rss)).body.includes("Cited &amp;"));
+      assert.equal((await get(index + "/" + invalid)).status, 400);
+      assert.equal((await get(md + "/" + invalid)).status, 400);
+      assert.equal((await get(index + "?limit=61")).status, 400);
+      assert.equal((await get(index + "/2001-" + (kind === "weekly" ? "W01" : "01"))).status, 404);
+      await sql`UPDATE reports SET revision=2 WHERE kind=${kind} AND key=${key}`;
+      assert.equal(JSON.parse((await get(detail, { "if-none-match": res.etag! })).body).report.revision, 2);
+      await sql`UPDATE publications SET visibility='withdrawn' WHERE article_id=${id}`;
+      for (const url of [detail, index, md, rss]) {
+        const body = (await get(url)).body;
+        assert.ok(!body.includes("Cited") && !body.includes(`OVERVIEW-${T}`), url);
+      }
+    } finally {
+      await sql`DELETE FROM reports WHERE kind=${kind} AND key=${key}`;
+      await sql`UPDATE publications SET visibility='public' WHERE article_id=${id}`;
+    }
+  }
+});
 async function get(url: string, headers: Record<string, string> = {}) {
   const res = await app.inject({ method: "GET", url, headers });
   return { status: res.statusCode, body: res.body, etag: res.headers.etag as string | undefined };

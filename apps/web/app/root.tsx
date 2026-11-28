@@ -23,6 +23,8 @@ export const links: Route.LinksFunction = () => [
   { rel: "apple-touch-icon", href: "/apple-icon.png" },
   { rel: "manifest", href: "/manifest.webmanifest" },
   { rel: "alternate", type: "application/rss+xml", title: `${SITE.name} — 精选`, href: "/feed.xml" },
+  { rel: "alternate", type: "application/rss+xml", title: `${SITE.name} · 周报`, href: "/feed/weekly.xml" },
+  { rel: "alternate", type: "application/rss+xml", title: `${SITE.name} · 月报`, href: "/feed/monthly.xml" },
 ];
 
 interface SiteMeta {

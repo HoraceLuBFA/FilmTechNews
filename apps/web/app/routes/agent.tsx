@@ -16,11 +16,12 @@ export function headers() {
   return { "Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=600" };
 }
 
-const MCP_VERSION = "2.0.0";
+const MCP_VERSION = "2.1.0";
 /** The machine-readable entry points, with what each one is for. */
 const RESOURCES: Array<[label: string, href: string, note: string]> = [
   ["llms.txt", "/llms.txt", "给大模型读的站点说明"],
   ["MCP Server", "/api/mcp", "MCP 客户端的连接地址"],
+  ["报刊 Markdown", "/api/v1/agent", "直接读取周报和月报的文本入口"],
   ["OpenAPI 3.1", "/openapi-v1.json", "REST API v1 的完整定义"],
 ];
 
@@ -78,7 +79,7 @@ function McpTab({ base }: { base: string }) {
   const name = SITE.mcpPrefix;
   return (
     <>
-      <h2 className="text-[20px] font-bold text-ink">加一个地址，Agent 直接调用五个工具</h2>
+      <h2 className="text-[20px] font-bold text-ink">Agent 可调用七个只读工具</h2>
       <p className="mt-2 text-[14.5px] text-ink-3">适合支持远程 MCP 的 Agent 与开发工具。标准 Streamable HTTP，匿名只读，不需要 token；工具返回简洁文字与同一份结构化数据。</p>
       <div className="mt-6 flex items-center gap-2 rounded-card border border-line bg-surface p-3">
         <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink">{url}</code>
@@ -86,13 +87,15 @@ function McpTab({ base }: { base: string }) {
       </div>
       <CodeBlock title="通用 MCP 配置" lang="json" code={JSON.stringify({ mcpServers: { [name]: { type: "http", url } } }, null, 2)} />
       <CodeBlock lang="bash" code={`# Claude Code\nclaude mcp add --transport http ${name} '${url}'\n# Codex\ncodex mcp add ${name} --url '${url}'`} />
-      <Section title="连上后应看到这五个工具">
+      <Section title="可用工具">
         <Bullets items={[
           <><Mono>{T.latest}</Mono>：过去 24 小时或最近 7 天的精选／全部资讯</>,
           <><Mono>{T.search}</Mono>：搜索最近 7 天的公司、产品、人物或话题</>,
           <><Mono>{T.hot}</Mono>：当前热点榜与事件排名</>,
           <><Mono>{T.story}</Mono>：一个热点事件的时间线与持续更新的综述</>,
           <><Mono>{T.daily}</Mono>：最新或指定日期的{withSubject("日报")}</>,
+          <><Mono>{T.weekly}</Mono>：最新或指定 ISO 周的周报</>,
+          <><Mono>{T.monthly}</Mono>：最新或指定月份的月报</>,
         ]} />
         <p className="mt-4">验证一次真实调用：<span className="font-medium text-ink">请调用 {T.latest}，告诉我过去 24 小时最重要的 5 条动态，并附链接。</span></p>
       </Section>
@@ -112,6 +115,8 @@ function RssTab({ base }: { base: string }) {
     ["精选摘要（推荐）", "最新 50 条精选摘要，保留标题、站内阅读与原文入口。", "/feed.xml"],
     ["精选全文", "与精选摘要相同的最新 50 条；只对明确允许再分发的来源内联正文。", "/feed/full.xml"],
     ["最近 7 天全部动态", "最近 7 天公开动态，按真实发布时间倒序。", "/feed/all.xml"],
+    ["周报", "每周一 08:00 发布，保留最近 12 期的综述与分栏目录。", "/feed/weekly.xml"],
+    ["月报", "每月 1 日 08:00 发布，保留最近 12 期的综述与分栏目录。", "/feed/monthly.xml"],
     [withSubject("日报"), `每天 08:00 北京时间发布的${withSubject("日报")}，保留最近 30 期。`, "/feed/daily.xml"],
   ];
   const categories = CATEGORY_KEYS.join("|");
@@ -161,6 +166,13 @@ function ApiTab({ base }: { base: string }) {
     ["/api/v1/dailies", `${withSubject("日报")}日期索引`],
     ["/api/v1/dailies/latest", `最新${withSubject("日报")}`],
     ["/api/v1/dailies/{date}", `指定日期的${withSubject("日报")}`],
+    ["/api/v1/weeklies", "周报索引，支持 limit"],
+    ["/api/v1/weeklies/latest", "最新周报"],
+    ["/api/v1/weeklies/{week}", "指定 ISO 周，如 2026-W42"],
+    ["/api/v1/monthlies", "月报索引，支持 limit"],
+    ["/api/v1/monthlies/latest", "最新月报"],
+    ["/api/v1/monthlies/{month}", "指定月份，如 2026-10"],
+    ["/api/v1/agent", "周报、月报 Markdown 读取指南"],
     ["/api/v1/selected/snapshot", "当前全部精选；首次完整同步（分页）"],
     ["/api/v1/selected/changes", "精选的新增、修改和撤选；之后只取变化"],
   ];

@@ -50,10 +50,16 @@ export async function withSearchCapacity<T>(fn: (db: Db) => Promise<T>): Promise
   }
 }
 
-/** Search terms: whitespace separated, lower-cased, LIKE metacharacters escaped. */
+/** Split adjacent Chinese and Latin terms. Keep numbers attached to formats such as 4K and H.265. */
 export function searchTerms(q: string): string[] {
   return q
     .toLowerCase()
+    .replace(/[\p{Script=Latin}0-9]+(?:[.+/#_-][\p{Script=Latin}0-9]+)*[+#]?/gu, (word, start: number, text: string) => {
+      if (!/\p{Script=Latin}/u.test(word)) return word;
+      const before = /\p{Script=Han}$/u.test(text.slice(0, start)) ? " " : "";
+      const after = /^\p{Script=Han}/u.test(text.slice(start + word.length)) ? " " : "";
+      return before + word + after;
+    })
     .split(/\s+/)
     .map((t) => t.trim())
     .filter(Boolean)

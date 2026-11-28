@@ -1,4 +1,4 @@
-// Public API v1 (long-term). Field shapes follow reference/public-v1.openapi.json 2.0.0 (the paths stay /api/v1).
+// Public API v1 (long-term). Field shapes follow reference/public-v1.openapi.json.
 import { FEATURES } from "@aihot/industry/features";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { V1_CACHE_CONTROL } from "@aihot/contracts/http-policy";
@@ -8,9 +8,13 @@ import { SearchBusyError } from "@aihot/backend/publication/pool";
 import { selectedChanges, selectedSnapshot, SnapshotRequiredError, v1Items } from "@aihot/backend/publication/v1";
 import { resolveStory, v1HotTopics, v1Story } from "@aihot/backend/publication/stories";
 import { v1Dailies, v1Daily } from "@aihot/backend/publication/reports";
+import { periodMarkdown, v1Period, v1Periods } from "@aihot/backend/publication/periods";
+import { isPeriodKey, PERIOD_REPORTS } from "@aihot/contracts/periods";
+import { SITE } from "@aihot/industry/site";
+import { siteUrl } from "@aihot/backend/publication/links";
 import { codexResetsRecent, codexResetsSnapshot } from "@aihot/backend/monitor/read";
 import { isValidDate } from "@aihot/contracts/time";
-import { applyPublicHeaders, QueryError, sendJsonWithEtag, sendProblem, strictQuery } from "../http/respond.ts";
+import { applyPublicHeaders, QueryError, sendJsonWithEtag, sendProblem, sendTextWithEtag, strictQuery } from "../http/respond.ts";
 
 type Handler = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 
@@ -57,6 +61,43 @@ export function publicHandler(fn: Handler): Handler {
 }
 
 export function registerV1(app: FastifyInstance) {
+  app.get("/api/v1/agent", publicHandler(async (req, reply) => {
+    strictQuery(req, []);
+    const lines = [`# ${SITE.name} · 报刊读取指南`, ""];
+    for (const kind of ["weekly", "monthly"] as const) {
+      const { label, collection, format } = PERIOD_REPORTS[kind];
+      const path = siteUrl(`/api/v1/agent/${kind}`);
+      lines.push(`## ${label}`, "", `- 最新一期 Markdown：${path}`, `- 指定刊期：${path}/{${format}}`,
+        `- JSON 刊期索引：${siteUrl(`/api/v1/${collection}`)}`, `- RSS：${siteUrl(`/feed/${kind}.xml`)}`, "");
+    }
+    lines.push(`完整接口：${siteUrl("/openapi-v1.json")}`, `接入说明：${siteUrl("/agent")}`, "");
+    return sendTextWithEtag(req, reply, lines.join("\n"), { etagPrefix: "agent-guide", cacheControl: V1_CACHE_CONTROL.period, contentType: "text/markdown; charset=utf-8" });
+  }));
+  for (const kind of ["weekly", "monthly"] as const) {
+    const { collection, parameter, format } = PERIOD_REPORTS[kind];
+    const base = `/api/v1/${collection}`;
+    app.get(base, publicHandler(async (req, reply) => {
+      const q = strictQuery(req, ["limit"]);
+      const body = await v1Periods(kind, intParam(q.limit, "limit", 1, 60, 12));
+      return sendJsonWithEtag(req, reply, body, { etagPrefix: collection, cacheControl: V1_CACHE_CONTROL.period });
+    }));
+    for (const markdown of [false, true]) {
+      const root = markdown ? `/api/v1/agent/${kind}` : base;
+      const detail = publicHandler(async (req, reply) => {
+        strictQuery(req, []);
+        const key = (req.params as Record<string, string>)[parameter];
+        if (key !== undefined && !isPeriodKey(kind, key)) throw new QueryError(`Expected a real ${format} issue key.`);
+        const body = await v1Period(kind, key);
+        if (!body) return sendProblem(req, reply, { status: 404, code: "not_found", detail: `No published ${kind} issue for ${key ?? "latest"}.` });
+        const options = { etagPrefix: kind, cacheControl: V1_CACHE_CONTROL.period };
+        return markdown
+          ? sendTextWithEtag(req, reply, periodMarkdown(body.report), { ...options, contentType: "text/markdown; charset=utf-8" })
+          : sendJsonWithEtag(req, reply, body, options);
+      });
+      app.get(markdown ? root : `${root}/latest`, detail);
+      app.get(`${root}/:${parameter}`, detail);
+    }
+  }
   app.get("/api/v1/items", publicHandler(async (req, reply) => {
     const q = strictQuery(req, ["mode", "category", "window", "by", "q", "limit", "cursor"]);
     const mode = enumParam(q.mode, "mode", ["selected", "all"] as const, "selected");
