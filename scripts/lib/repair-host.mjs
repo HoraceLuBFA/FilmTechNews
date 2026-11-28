@@ -140,7 +140,7 @@ export async function modelPlan(config, incident, evidence, files) {
     incident.modelRequests=(incident.modelRequests??0)+1;
     return codexCompletion([
     { role: 'system', content: PLAN_PROMPT }, { role: 'user', content: prompt },
-  ], { model: MODEL, reasoningEffort: EFFORT, timeoutMs: Math.max(1000,Math.min(360_000,incident.deadline-Date.now())), binary: '/usr/local/bin/codex' });
+  ], { model: MODEL, reasoningEffort: EFFORT, timeoutMs: Math.max(1000,Math.min(360_000,incident.deadline-Date.now())), binary: process.env.CODEX_BINARY || '/usr/local/bin/codex' });
   }, id=>incident.receipts.push(id));
   return validatePlan(reply.response.content);
 }

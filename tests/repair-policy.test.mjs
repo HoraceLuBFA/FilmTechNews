@@ -103,6 +103,19 @@ test('known manual receipt limits do not spend a diagnosis or grant recovery per
   assert.equal(h.controller.state.active.stage,'escalated');assert.equal(h.seen.plans,0);assert.equal(h.seen.recoveries??0,0);
   assert.match(h.controller.state.active.result,/超出当前自动恢复条件/);
 });
+test('current diagnosis readiness follows the breaker and the live incident after a recovered incident',()=>{
+  const now=Date.now(), attemptedAt=new Date(now-86400_000).toISOString();
+  const old={stage:'recovered',attemptedAt,autoFailed:true,issues:[],diagnostic:{state:'stopped',reason:'old failure'}};
+  const state={history:[old,old,{...old,failureKind:'budget'}],active:null,outbox:[]};
+  assert.deepEqual(publicRepairSummary(state,now).diagnosis,{state:'idle',reason:null});
+  state.active=old;
+  assert.deepEqual(publicRepairSummary(state,now).diagnosis,{state:'idle',reason:null});
+  state.active={...old,stage:'escalated'};
+  assert.deepEqual(publicRepairSummary(state,now).diagnosis,old.diagnostic);
+  state.active=null;
+  state.history=[old,old,old];
+  assert.equal(publicRepairSummary(state,now).diagnosis.state,'stopped');
+});
 test('budget rejection is distinguished while the daily event limit and other failures remain bounded',async()=>{
   const h=harness();h.io.plan=async()=>{throw Object.assign(Error('repair broker: BudgetExceededError'),{code:'BudgetExceededError'});};
   await confirmed(h);assert.equal(h.controller.state.active.failureKind,'budget');

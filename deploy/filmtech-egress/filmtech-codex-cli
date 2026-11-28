@@ -1,0 +1,6 @@
+#!/bin/sh
+# The bridge inherits its service-specific egress; use the installed Node/Codex pair.
+set -eu
+node=/usr/local/bin/node
+prefix=$("$node" -p 'require("path").dirname(require("path").dirname(process.execPath))')
+exec "$node" "$prefix/lib/node_modules/@openai/codex/bin/codex.js" "$@"

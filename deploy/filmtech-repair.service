@@ -9,6 +9,7 @@ User=root
 WorkingDirectory=/opt/filmtechnews
 Environment=PYTHONIOENCODING=utf-8
 Environment=HOME=/root
+EnvironmentFile=-/etc/codex/clash-proxy.env
 ExecStart=/usr/local/bin/node /opt/filmtechnews/scripts/filmtech-repair.mjs
 TimeoutStartSec=1500
 KillMode=control-group

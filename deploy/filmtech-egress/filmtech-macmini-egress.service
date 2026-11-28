@@ -1,0 +1,13 @@
+[Unit]
+Description=FilmTechNews private egress via Mac mini
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=12 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -L 127.0.0.1:17891:127.0.0.1:7890 macmini
+Restart=always
+RestartSec=8
+
+[Install]
+WantedBy=multi-user.target

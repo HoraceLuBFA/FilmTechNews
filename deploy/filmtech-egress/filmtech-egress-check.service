@@ -1,0 +1,12 @@
+[Unit]
+Description=Check FilmTechNews egress, recover primary and fail back
+Wants=filmtech-egress.service
+After=filmtech-egress.service network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=LC_ALL=en_US.UTF-8
+ExecStart=/usr/bin/python3 /usr/local/libexec/filmtech-egress/controller.py
+TimeoutStartSec=180
+PrivateTmp=true

@@ -37,7 +37,7 @@ services:
       DATABASE_URL: postgres://aihot:${POSTGRES_PASSWORD:-aihot}@127.0.0.1:55441/aihot
       API_BASE_URL: http://127.0.0.1:3310
       LOCAL_ROUTER_URL: http://127.0.0.1:3310
-      EGRESS_PROXY_URL: http://127.0.0.1:7890
+      EGRESS_PROXY_URL: http://127.0.0.1:17890
       LLM_BASE_URL: http://172.17.0.1:3320/v1
       LLM_MODEL: gpt-5.6-sol
       LLM_TIMEOUT_MS: "390000"

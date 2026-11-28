@@ -1,0 +1,11 @@
+[Unit]
+Description=Supervise the FilmTechNews primary and standby network paths
+
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=30s
+AccuracySec=2s
+Unit=filmtech-egress-check.service
+
+[Install]
+WantedBy=timers.target

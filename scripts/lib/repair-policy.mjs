@@ -83,6 +83,7 @@ export function diagnosisBlocked(state, now) {
 export function publicRepairSummary(state, now=Date.now()) {
   const i=state.active??state.history.at(-1),pending=state.outbox.filter(j=>!j.sentAt);
   const active=state.active&&state.active.stage!=='recovered',blocked=diagnosisBlocked(state,now),waiting=active&&state.active.stage==='waiting_recovery';
+  const diagnostic=active?i.diagnostic:null;
   const recovery=active&&state.recovery?Object.fromEntries(['pending','eligible','cooling','manual','totalUnknown','linkedFailed','unrelatedFailed',
     'waitingCooldown','awaitingHealthyModel','retryExhausted','revisionMismatch','unsupported','recentUnknown','recentReleased','recentFailed']
     .filter(k=>Number.isSafeInteger(state.recovery[k])&&state.recovery[k]>=0).map(k=>[k,state.recovery[k]])):null,scan=active?state.receiptRecovery:null;
@@ -103,8 +104,8 @@ export function publicRepairSummary(state, now=Date.now()) {
     incidentId:i?.id??null,startedAt:i?.startedAt??null,finishedAt:i?.finishedAt??null,result:i?.result??null,
     calls:i?.calls??0,modelRequests:i?.modelRequests??null,rounds:i?.rounds??0,issues:(i?.issues??[]).map(redact),mailPending:pending.length,
     mailFailed:pending.some(j=>(j.attempts??0)>0),mailOk:state.outbox.at(-1)?.sentAt?true:pending.some(j=>(j.attempts??0)>0)?false:null,
-    recovery,degradation,diagnosis:{state:blocked||i?.diagnostic?.state==='stopped'?'stopped':waiting?'idle':i?.stage==='diagnosing'?'running':state.active?'needed':'idle',
-      reason:blocked??i?.diagnostic?.reason??(waiting?'已知回执按固定规则等待，无需模型诊断':null)},
+    recovery,degradation,diagnosis:{state:blocked||diagnostic?.state==='stopped'?'stopped':waiting||!active?'idle':i.stage==='diagnosing'?'running':'needed',
+      reason:blocked??diagnostic?.reason??(waiting?'已知回执按固定规则等待，无需模型诊断':null)},
     fixedRecovery:{state:scan?.running?'running':scan?.error?'unavailable':waiting?'waiting':'idle',
       checkedAt:scan?.attemptedAt?new Date(scan.attemptedAt).toISOString():null,
       nextCheckAt:waiting?new Date(Math.max(now,scan?.attemptedAt?scan.attemptedAt+600_000:now,

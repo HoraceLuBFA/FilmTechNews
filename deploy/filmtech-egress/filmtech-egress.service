@@ -1,0 +1,18 @@
+[Unit]
+Description=FilmTechNews loopback egress router
+Wants=network-online.target mihomo.service
+After=network-online.target
+
+[Service]
+Type=simple
+RuntimeDirectory=filmtech-egress
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/mihomo -d /var/lib/filmtech-egress/router -f /etc/filmtech-egress/router.yaml
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
